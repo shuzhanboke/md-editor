@@ -10,6 +10,14 @@ struct AppState {
     last_dir: Mutex<Option<String>>,
 }
 
+/// 拖拽时识别可导入/可转换的文件类型
+fn is_convertible_path(path: &std::path::Path) -> bool {
+    let s = path.to_string_lossy().to_lowercase();
+    [".md", ".markdown", ".txt", ".pdf", ".docx", ".html", ".htm"]
+        .iter()
+        .any(|ext| s.ends_with(ext))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -22,20 +30,13 @@ pub fn run() {
             if let WindowEvent::DragDrop(drag_drop) = event {
                 match drag_drop {
                     DragDropEvent::Enter { paths, .. } => {
-                        let has_md = paths.iter().any(|p| {
-                            p.to_string_lossy().ends_with(".md")
-                                || p.to_string_lossy().ends_with(".markdown")
-                                || p.to_string_lossy().ends_with(".txt")
-                        });
-                        let _ = window.emit("file-drop-hover", has_md);
+                        let supported = paths.iter().any(|p| is_convertible_path(p));
+                        let _ = window.emit("file-drop-hover", supported);
                     }
-                    DragDropEvent::Drop { paths, position: _ } => {
+                    DragDropEvent::Drop { paths, .. } => {
+                        // 透传全部路径，由前端识别格式并对不支持项给出清晰提示
                         let files: Vec<String> = paths
                             .iter()
-                            .filter(|p| {
-                                let s = p.to_string_lossy();
-                                s.ends_with(".md") || s.ends_with(".markdown") || s.ends_with(".txt")
-                            })
                             .map(|p| p.to_string_lossy().to_string())
                             .collect();
                         let _ = window.emit("file-drop", files);
@@ -46,11 +47,13 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::read_file,
+            commands::read_file_bytes,
             commands::write_file,
             commands::list_dir,
             commands::file_exists,
             commands::get_default_dir,
             commands::open_file_dialog,
+            commands::open_any_file_dialog,
             commands::save_file_dialog,
             commands::set_window_title,
             commands::pick_directory,

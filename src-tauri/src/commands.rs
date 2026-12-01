@@ -11,6 +11,12 @@ pub fn read_file(path: String) -> Result<String, String> {
     fs::read_to_string(&path).map_err(|e| format!("读取文件失败: {}", e))
 }
 
+/// 读取任意文件为字节数组（供 PDF/Word/HTML 转换使用）
+#[tauri::command]
+pub fn read_file_bytes(path: String) -> Result<Vec<u8>, String> {
+    fs::read(&path).map_err(|e| format!("读取文件失败: {}", e))
+}
+
 /// 写入文件内容（UTF-8）
 #[tauri::command]
 pub fn write_file(path: String, content: String) -> Result<(), String> {
@@ -113,6 +119,23 @@ pub async fn open_file_dialog(app: tauri::AppHandle) -> Result<Option<String>, S
         });
     rx.recv()
         .map_err(|e| format!("对话框错误: {}", e))
+}
+
+/// 弹出全格式文件对话框（PDF / Word / HTML / Markdown），返回选中路径
+#[tauri::command]
+pub async fn open_any_file_dialog(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.dialog()
+        .file()
+        .add_filter("支持的文件", &["md", "markdown", "txt", "pdf", "docx", "html", "htm"])
+        .add_filter("Markdown", &["md", "markdown", "txt"])
+        .add_filter("PDF", &["pdf"])
+        .add_filter("Word 文档", &["docx"])
+        .add_filter("HTML", &["html", "htm"])
+        .pick_file(move |path| {
+            let _ = tx.send(path.map(|p| p.to_string()));
+        });
+    rx.recv().map_err(|e| format!("对话框错误: {}", e))
 }
 
 /// 弹出保存文件对话框，返回选中路径

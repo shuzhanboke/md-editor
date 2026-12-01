@@ -11,12 +11,16 @@
   },
   "dependencies": {
     "@tauri-apps/api": "^2.11.1",
+    "docx": "^9.16.2",
     "highlight.js": "^11.10.0",
     "jszip": "^3.10.1",
     "katex": "^0.16.11",
+    "mammoth": "^1.13.0",
     "marked": "^14.1.4",
     "marked-footnote": "^1.4.0",
-    "mermaid": "^11.4.1"
+    "mermaid": "^11.4.1",
+    "pdfjs-dist": "^4.10.38",
+    "turndown": "^7.2.5"
   },
   "devDependencies": {
     "@playwright/test": "^1.62.1",

@@ -17,6 +17,9 @@
   box-sizing: border-box;
 }
 
+/* 通用隐藏类：所有面板、结果区共用的显隐开关 */
+.hidden { display: none !important; }
+
 html, body {
   height: 100%;
   width: 100%;
@@ -64,23 +67,53 @@ html, body {
   background: var(--hover-bg);
 }
 
+.titlebar-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
 .titlebar-left .app-title {
   font-weight: 600;
   font-size: 13px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
-.titlebar-center {
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
-  font-size: 13px;
+/* 文件名随窗口宽度收缩，避免与右侧按钮重叠 */
+.current-file-name {
+  font-size: 12px;
   color: var(--text-secondary);
-  pointer-events: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  padding-left: 12px;
+  border-left: 1px solid var(--border-color);
 }
 
 .titlebar-right {
   display: flex;
+  align-items: center;
   gap: 2px;
+  flex-shrink: 0;
+}
+
+.titlebar-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--border-color);
+  margin: 0 4px;
+  flex-shrink: 0;
+}
+
+/* 有状态按钮的激活态 */
+#titlebar button.state-btn.active {
+  background: var(--sidebar-item-active);
+  color: var(--accent-color);
 }
 
 /* ============ 格式工具栏（可收缩）============ */
@@ -183,9 +216,23 @@ html, body {
   flex-shrink: 0;
 }
 
-#status-stats {
+.status-right {
   display: flex;
+  align-items: center;
   gap: 14px;
+}
+
+#status-cursor {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.status-badge {
+  padding: 1px 7px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  font-size: 11px;
+  color: var(--accent-color);
 }
 
 /* 滚动条 */
@@ -431,6 +478,76 @@ html, body {
   color: #fff;
   border-color: var(--accent-color);
 }
+
+/* ============ 文档内查找替换 ============ */
+.find-panel {
+  position: fixed;
+  top: calc(var(--titlebar-height) + 48px);
+  right: 24px;
+  width: 430px;
+  padding: 10px 12px;
+  background: var(--sidebar-bg);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
+  z-index: 200;
+}
+
+.find-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.find-replace-row { margin-top: 8px; }
+
+.find-row input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 9px;
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  background: var(--bg-content);
+  color: var(--text-color);
+  font-size: 13px;
+  outline: none;
+}
+
+.find-row input:focus { border-color: var(--accent-color); }
+
+.find-count {
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  min-width: 44px;
+  text-align: center;
+}
+
+.find-nav {
+  background: none;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  color: var(--text-color);
+  cursor: pointer;
+  padding: 3px 8px;
+  font-size: 14px;
+}
+
+.find-nav:hover { background: var(--hover-bg); }
+.find-replace-row .modal-btn { padding: 5px 10px; font-size: 12px; }
+
+/* 打字机模式：当前行居中 */
+#editor.typewriter #editor-container { scroll-behavior: smooth; }
+
+/* 聚焦模式：淡化非当前块 */
+#editor.focus-mode > * { opacity: 0.3; transition: opacity 0.18s; }
+#editor.focus-mode > .focus-current,
+#editor.focus-mode > .focus-current ~ *,
+#editor.focus-mode > *:hover { opacity: 1; }
+
+/* 查找命中高亮 */
+.find-hit { background: var(--mark-bg); border-radius: 2px; }
+.find-hit.current { outline: 1px solid var(--accent-color); }
 
 /* ============ Git 面板 ============ */
 .git-branch-label {

@@ -19,6 +19,8 @@ export class Editor {
     this.editingBlock = null; // 当前块级编辑的元素
     this.suppress = false;
     this.vimMode = "normal";
+    // 暂存进入块编辑前的渲染 HTML，未修改时原样还原，避免整篇重渲染
+    this._blockHtmlCache = new WeakMap();
 
     this._bind();
   }
@@ -54,6 +56,11 @@ export class Editor {
     } else {
       this.root.innerHTML = parseMarkdown(this.source);
     }
+    // 给顶层块标注源码索引，避免按文本内容匹配造成块错位
+    const parts = this._splitSource(this.source);
+    Array.from(this.root.children).forEach((el, i) => {
+      if (i < parts.length) el.dataset.blockIndex = String(i);
+    });
     postRender(this.root).finally(() => {
       this.suppress = false;
       this.onHeadingsChange(this.getHeadings());
@@ -62,7 +69,7 @@ export class Editor {
 
   /** 点击：进入或移动块级编辑 */
   _onClick(e) {
-    if (this.editing) return; // 全文源码模式不处理
+    if (this.editing || this.suppress) return; // 全文源码模式 / 异步渲染期间不处理
     const block = e.target.closest("h1,h2,h3,h4,h5,h6,p,pre,blockquote,ul,ol,table,hr,div.mermaid-container,div.math-block");
     if (!block || !this.root.contains(block)) return;
     // 已在编辑此块则不处理
@@ -78,6 +85,7 @@ export class Editor {
     if (raw === null) return;
     this.editingBlock = block;
     block.dataset.raw = raw;
+    this._blockHtmlCache.set(block, block.innerHTML);
     block.classList.add("block-editing");
     block.setAttribute("contenteditable", "true");
     block.textContent = raw;
@@ -91,36 +99,39 @@ export class Editor {
     sel.addRange(range);
   }
 
-  /** 提交块编辑：把块源码写回 source，重渲染该块 */
+  /** 提交块编辑：把块源码写回 source，恢复渲染态 */
   commitBlockEdit() {
     if (!this.editingBlock || this.editing) return;
     const block = this.editingBlock;
     const raw = block.textContent;
     const oldRaw = block.dataset.raw || "";
+    const idx = Number(block.dataset.blockIndex);
     block.classList.remove("block-editing");
     block.removeAttribute("contenteditable");
     this.editingBlock = null;
     if (raw !== oldRaw) {
-      // 更新 source 中对应块
-      this._updateBlockSource(oldRaw, raw);
-      // 重新渲染整体（确保格式正确）
-      this._render();
+      this._updateBlockSource(oldRaw, raw, idx);
+      this._render(); // 内容变化，整篇重渲染确保格式正确
       this.onChange(this.source, true);
+    } else {
+      // 未修改：直接还原进入编辑前的渲染内容，避免不必要的整篇重渲染
+      const cached = this._blockHtmlCache.get(block);
+      if (cached !== undefined) block.innerHTML = cached;
+      else this._render();
     }
+    this._blockHtmlCache.delete(block);
   }
 
-  /** 在 source 中找到块对应的源码片段 */
+  /** 在 source 中找到块对应的源码片段（优先使用渲染时标注的索引） */
   _findBlockSource(block) {
-    const text = block.textContent;
-    // 在 source 中查找包含该块文本的行段
-    // 简化：按块在 DOM 中的顺序找 source 的对应段
-    const blocks = Array.from(this.root.children);
-    const idx = blocks.indexOf(block);
     const parts = this._splitSource(this.source);
-    if (idx >= 0 && idx < parts.length) return parts[idx];
-    // 回退：在 source 中找文本匹配
-    const lines = this.source.split("\n");
-    for (const line of lines) {
+    const idx = Number(block.dataset.blockIndex);
+    if (Number.isInteger(idx) && idx >= 0 && idx < parts.length) return parts[idx];
+    // 回退：按 DOM 顺序、再按文本匹配
+    const pos = Array.from(this.root.children).indexOf(block);
+    if (pos >= 0 && pos < parts.length) return parts[pos];
+    const text = block.textContent;
+    for (const line of this.source.split("\n")) {
       if (line.includes(text.slice(0, 10))) return line;
     }
     return text;
@@ -140,11 +151,14 @@ export class Editor {
     return parts.length ? parts : [""];
   }
 
-  /** 更新 source 中某块 */
-  _updateBlockSource(oldRaw, newRaw) {
+  /** 更新 source 中某块（优先按索引，避免重复文本导致定位错误） */
+  _updateBlockSource(oldRaw, newRaw, index = -1) {
     const parts = this._splitSource(this.source);
-    const idx = parts.indexOf(oldRaw);
-    if (idx >= 0) {
+    let idx = index;
+    if (!(Number.isInteger(idx) && idx >= 0 && idx < parts.length)) {
+      idx = parts.indexOf(oldRaw);
+    }
+    if (idx >= 0 && idx < parts.length) {
       parts[idx] = newRaw;
     } else {
       parts.push(newRaw);
@@ -289,12 +303,23 @@ export class Editor {
     }
   }
 
+  /** 在光标处插入（渲染模式优先插到当前块之后，避免图片总被追加到文末） */
   insertAtCursor(mdText) {
     if (this.editing) {
       this._insertAtCursor(mdText);
-    } else {
-      this.insertSnippet(mdText);
+      return;
     }
+    if (this.editingBlock) {
+      const idx = Number(this.editingBlock.dataset.blockIndex);
+      const parts = this._splitSource(this.source);
+      const at = Number.isInteger(idx) && idx >= 0 && idx < parts.length ? idx + 1 : parts.length;
+      parts.splice(at, 0, mdText.trim());
+      this.source = parts.join("\n\n");
+      this._render();
+      this.onChange(this.source, true);
+      return;
+    }
+    this.insertSnippet(mdText);
   }
 
   /** 源码模式下在光标处插入 */
@@ -325,7 +350,7 @@ export class Editor {
       const newRaw = block.textContent;
       block.dataset.raw = newRaw;
       // 实时把块的新内容写回 source
-      this._updateBlockSource(oldRaw, newRaw);
+      this._updateBlockSource(oldRaw, newRaw, Number(block.dataset.blockIndex));
       this.onChange(this.source, true);
     }
   }

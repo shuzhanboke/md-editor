@@ -3,13 +3,21 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MD 编辑器</title>
+  <title>MD 编辑器 · 在线 Markdown 编辑器与格式转换</title>
+  <meta name="description" content="Typora 风格的即时渲染 Markdown 编辑器，支持 PDF、Word、HTML、EPUB 与 Markdown 互转，纯本地处理，文件不上传。" />
+  <meta name="theme-color" content="#111827" />
+  <link rel="canonical" href="https://md-editor.shuzhan.one/" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="MD 编辑器 · 在线 Markdown 编辑器与格式转换" />
+  <meta property="og:description" content="所见即所得 Markdown 编辑，支持 PDF / Word / HTML / EPUB 互转，纯浏览器本地处理。" />
+  <meta property="og:url" content="https://md-editor.shuzhan.one/" />
   <link rel="stylesheet" href="./styles/base.css" />
   <link rel="stylesheet" href="./styles/editor.css" />
   <link rel="stylesheet" href="./styles/themes/light.css" id="theme-light" />
   <link rel="stylesheet" href="./styles/themes/dark.css" id="theme-dark" disabled />
   <link rel="stylesheet" href="./styles/sidebar.css" />
   <link rel="stylesheet" href="./styles/tabs.css" />
+  <link rel="stylesheet" href="./styles/convert.css" />
 </head>
 <body>
   <div id="app">
@@ -17,20 +25,24 @@
     <div id="titlebar">
       <div class="titlebar-left">
         <span class="app-title">📝 MD 编辑器</span>
-      </div>
-      <div class="titlebar-center">
-        <span id="current-file-name">未命名</span>
+        <span id="current-file-name" class="current-file-name">未命名</span>
       </div>
       <div class="titlebar-right">
         <button id="btn-new" title="新建 (Ctrl+N)">＋</button>
-        <button id="btn-open" title="打开 (Ctrl+O)">📂</button>
+        <button id="btn-open" title="打开全格式文件 (Ctrl+O)">📂</button>
         <button id="btn-save" title="保存 (Ctrl+S)">💾</button>
-        <button id="btn-export" title="导出">⤓</button>
-        <button id="btn-theme" title="切换主题">🎨</button>
-        <button id="btn-outline" title="大纲">☰</button>
-        <button id="btn-sidebar" title="侧边栏">📑</button>
+        <span class="titlebar-sep"></span>
+        <button id="btn-export" title="导出当前文档">⤓</button>
+        <button id="btn-convert" title="格式转换中心">🔄</button>
+        <span class="titlebar-sep"></span>
+        <button id="btn-theme" class="state-btn" title="切换主题 (Ctrl+Shift+T)">🎨</button>
+        <button id="btn-outline" class="state-btn" title="大纲">☰</button>
+        <button id="btn-sidebar" class="state-btn" title="侧边栏">📑</button>
+        <button id="btn-mode" class="state-btn" title="切换源码/渲染模式">📝</button>
+        <button id="btn-typewriter" class="state-btn" title="打字机模式：光标保持在屏幕中央 (Ctrl+Shift+J)">⌨</button>
+        <button id="btn-focus" class="state-btn" title="专注模式：淡化非当前段落 (Ctrl+Shift+D)">🎯</button>
+        <span class="titlebar-sep"></span>
         <button id="btn-customcss" title="自定义 CSS">⚙</button>
-        <button id="btn-mode" title="切换源码/渲染模式">📝</button>
         <button id="btn-git" title="Git 面板 (Ctrl+Shift+G)">⎇</button>
         <button id="btn-graph" title="文档图谱">🕸</button>
         <button id="btn-publish" title="一键发布">📤</button>
@@ -64,6 +76,7 @@
       <button class="ft-btn" data-fmt="mermaid" title="Mermaid 图表">📊</button>
       <button class="ft-toggle" id="toolbar-toggle" title="收起工具栏">▾</button>
     </div>
+    <button id="toolbar-expand" title="展开工具栏">▴</button>
 
     <div id="main">
       <!-- 文件树侧边栏 -->
@@ -125,6 +138,22 @@
       <div class="search-results" id="search-results"></div>
     </div>
 
+    <!-- 文档内查找替换面板 -->
+    <div id="find-panel" class="find-panel hidden">
+      <div class="find-row">
+        <input type="text" id="find-input" placeholder="在当前文档中查找..." />
+        <span id="find-count" class="find-count">0 / 0</span>
+        <button id="find-prev" class="find-nav" title="上一个 (Shift+Enter)">↑</button>
+        <button id="find-next" class="find-nav" title="下一个 (Enter)">↓</button>
+        <button id="find-close" class="search-close">✕</button>
+      </div>
+      <div class="find-row find-replace-row">
+        <input type="text" id="replace-input" placeholder="替换为..." />
+        <button id="replace-one" class="modal-btn">替换</button>
+        <button id="replace-all" class="modal-btn">全部替换</button>
+      </div>
+    </div>
+
     <!-- 自定义 CSS 弹窗 -->
     <div id="css-modal" class="modal hidden">
       <div class="modal-content">
@@ -180,10 +209,95 @@
       </div>
     </div>
 
+    <!-- 一键发布面板 -->
+    <div id="publish-modal" class="modal hidden">
+      <div class="modal-content" style="width:480px">
+        <div class="modal-header">
+          <span>📤 一键发布</span>
+          <button id="publish-close" class="search-close">✕</button>
+        </div>
+        <div class="convert-body">
+          <div class="publish-hint">选择平台后复制适配内容，并打开发布页面。</div>
+          <div id="publish-list" class="publish-list"></div>
+          <div class="publish-custom">
+            <input id="publish-name" class="git-remote-input" placeholder="平台名称" />
+            <input id="publish-url" class="git-remote-input" placeholder="发布页 URL（可选）" />
+            <button id="publish-add" class="modal-btn">添加</button>
+          </div>
+          <label class="publish-adapt"><input type="checkbox" id="publish-wechat" /> 新平台使用微信公众号内联样式适配</label>
+        </div>
+      </div>
+    </div>
+
+    <!-- 格式转换中心 -->
+    <div id="convert-modal" class="modal hidden">
+      <div class="modal-content convert-content">
+        <div class="modal-header">
+          <span>🔄 格式转换中心</span>
+          <button id="convert-close" class="search-close">✕</button>
+        </div>
+        <div class="convert-body">
+          <div id="convert-dropzone" class="convert-dropzone">
+            <div class="convert-drop-icon">📥</div>
+            <div class="convert-drop-text">点击选择文件，或将文件拖到此处自动打开</div>
+            <div class="convert-drop-hint">支持 Markdown / PDF / Word(.docx) / HTML · 扫描件 PDF 需文本层</div>
+            <button id="convert-usecurrent" class="modal-btn convert-usecurrent">使用当前文档</button>
+            <input type="file" id="convert-file" accept=".md,.markdown,.txt,.pdf,.docx,.html,.htm" hidden />
+          </div>
+
+          <div class="convert-row">
+            <span class="convert-label">输入</span>
+            <span id="convert-source" class="convert-fileinfo">未选择文件</span>
+          </div>
+          <div class="convert-row">
+            <label class="convert-label" for="convert-from">源格式</label>
+            <select id="convert-from" class="convert-select">
+              <option value="markdown">Markdown</option>
+              <option value="pdf">PDF</option>
+              <option value="word">Word (.docx)</option>
+              <option value="html">HTML</option>
+            </select>
+            <span class="convert-arrow">→</span>
+            <label class="convert-label" for="convert-to">目标格式</label>
+            <select id="convert-to" class="convert-select">
+              <option value="markdown">Markdown</option>
+              <option value="word">Word (.docx)</option>
+              <option value="pdf">PDF</option>
+              <option value="html">HTML</option>
+              <option value="epub">EPUB 电子书</option>
+            </select>
+          </div>
+
+          <div id="convert-status" class="convert-status"></div>
+
+          <div class="convert-actions">
+            <button id="convert-cancel" class="modal-btn">取消</button>
+            <button id="convert-run" class="modal-btn primary">开始转换</button>
+          </div>
+
+          <div id="convert-result" class="convert-result hidden">
+            <div class="convert-result-head">
+              <span>转换结果</span>
+              <span id="convert-result-meta" class="convert-result-meta"></span>
+            </div>
+            <pre id="convert-preview" class="convert-preview"></pre>
+            <div class="convert-actions">
+              <button id="convert-open" class="modal-btn">在编辑器中打开</button>
+              <button id="convert-save" class="modal-btn primary">下载文件</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- 状态栏 -->
     <div id="statusbar">
       <span id="status-info">就绪</span>
-      <span id="status-stats">0 字 · 0 词</span>
+      <div class="status-right">
+        <span id="status-cursor" title="光标位置">Ln 1, Col 1</span>
+        <span id="status-format" class="status-badge">Markdown</span>
+        <span id="status-stats">0 字 · 0 词</span>
+      </div>
     </div>
   </div>
 

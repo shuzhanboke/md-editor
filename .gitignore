@@ -9,8 +9,10 @@ release/
 # Tauri 生成
 src-tauri/gen/
 
-# 会话元数据
+# 会话与工具元数据
 .reasonix/
+.workbuddy-ai/
+.vercel/
 
 # 系统
 .DS_Store
@@ -23,5 +25,5 @@ Thumbs.db
 # 临时
 *.log
 
-# Reasonix ��������
+# 本地工具配置
 reasonix.toml

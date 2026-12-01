@@ -1,0 +1,214 @@
+/* 格式转换中心样式（跟随浅色/暗色主题） */
+
+.convert-content {
+  width: 660px;
+  max-width: 94vw;
+}
+
+.convert-body {
+  padding: 16px 18px 18px;
+}
+
+.convert-dropzone {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 132px;
+  border: 2px dashed var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-content);
+  cursor: pointer;
+  transition: border-color var(--transition), background var(--transition);
+}
+
+.convert-dropzone:hover,
+.convert-dropzone.dragover {
+  border-color: var(--accent-color);
+  background: var(--hover-bg);
+}
+
+.convert-drop-icon {
+  font-size: 28px;
+  line-height: 1.2;
+}
+
+.convert-drop-text {
+  font-size: 14px;
+  color: var(--text-color);
+  font-weight: 500;
+}
+
+.convert-drop-hint {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.convert-usecurrent {
+  margin-top: 8px;
+}
+
+.convert-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+  font-size: 13px;
+}
+
+.convert-label {
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.convert-fileinfo {
+  flex: 1;
+  color: var(--text-color);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.convert-select {
+  background: var(--bg-content);
+  color: var(--text-color);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  padding: 5px 8px;
+  font-size: 13px;
+  font-family: var(--font-sans);
+  outline: none;
+}
+
+.convert-select:focus {
+  border-color: var(--accent-color);
+}
+
+.convert-select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.convert-arrow {
+  color: var(--text-secondary);
+}
+
+.convert-status {
+  margin-top: 12px;
+  min-height: 18px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.convert-status.error {
+  color: #e34d59;
+  font-weight: 500;
+}
+
+.convert-status.success {
+  color: #2e9b5b;
+}
+
+.convert-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.convert-result {
+  margin-top: 14px;
+  border-top: 1px solid var(--border-color);
+  padding-top: 12px;
+}
+
+.convert-result-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-color);
+  margin-bottom: 8px;
+}
+
+.convert-result-meta {
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+.convert-preview {
+  max-height: 240px;
+  overflow: auto;
+  margin: 0;
+  padding: 10px 12px;
+  background: var(--pre-bg);
+  border: 1px solid var(--code-border);
+  border-radius: 6px;
+  color: var(--text-color);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* 一键发布面板 */
+.publish-hint {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-bottom: 10px;
+}
+
+.publish-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow: auto;
+}
+
+.publish-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text-color);
+}
+
+.publish-item:hover {
+  background: var(--hover-bg);
+  border-color: var(--accent-color);
+}
+
+.publish-item small {
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.publish-custom {
+  display: flex;
+  gap: 6px;
+  margin-top: 14px;
+}
+
+.publish-adapt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+/* 拖入文件时整个窗口的可投放反馈 */
+body.file-drop-active #app {
+  outline: 3px dashed var(--accent-color);
+  outline-offset: -6px;
+}

@@ -5,6 +5,11 @@ import { Editor } from "./editor.js";
 import { parseMarkdown, extractInlineMath, restoreInlineMath } from "./markdown.js";
 import { reinitMermaid } from "./postrender.js";
 import * as api from "./api.js";
+import {
+  fileToMarkdown, markdownToDocx, detectFormat, extOf, canConvert,
+  downloadBlob, textBlob, formatLabel, friendlyError, ConvertError,
+  pdfToIR, irToDocx, irToMarkdown,
+} from "./convert/index.js";
 
 const WELCOME = `# 欢迎使用 MD 编辑器 👋
 
@@ -17,17 +22,19 @@ const WELCOME = `# 欢迎使用 MD 编辑器 👋
 - 数学公式（KaTeX）：行内 $E=mc^2$ 与块级
 - Mermaid 流程图
 - 多标签页、文件树侧边栏、大纲面板
+- **格式转换中心**：PDF / Word / Markdown / HTML 互转
+- 拖入文件自动识别格式并打开
 - 浅色 / 暗色主题切换
-- 导出 PDF / HTML
 
 ## 快捷键
 
 | 操作 | 快捷键 |
 | --- | --- |
 | 新建 | Ctrl + N |
-| 打开 | Ctrl + O |
+| 打开（全格式） | Ctrl + O |
 | 保存 | Ctrl + S |
 | 切换主题 | Ctrl + Shift + T |
+| 全局搜索 | Ctrl + Shift + F |
 
 ## 代码示例
 
@@ -61,6 +68,10 @@ class App {
     this.sidebarCollapsed = localStorage.getItem("md-sidebar") !== "open";
     this.outlineCollapsed = localStorage.getItem("md-outline") !== "open";
     this.currentDir = localStorage.getItem("md-lastdir") || null;
+    this.typewriter = localStorage.getItem("md-typewriter") === "on";
+    this.focusMode = localStorage.getItem("md-focus") === "on";
+    this.findMatches = [];
+    this.findIndex = -1;
 
     this.editorEl = document.getElementById("editor");
     this.editor = null;
@@ -69,6 +80,8 @@ class App {
     this._initEditor();
     this._bindUI();
     this._loadInitialContent();
+    // 窗口关闭前同步写入会话，避免防抖定时器未触发而丢失
+    window.addEventListener("beforeunload", () => this._writeSession());
   }
 
   _initEditor() {
@@ -83,27 +96,23 @@ class App {
     document.getElementById("btn-new").addEventListener("click", () => this.newTab());
     document.getElementById("btn-open").addEventListener("click", () => this.openFile());
     document.getElementById("btn-save").addEventListener("click", () => this.saveCurrent());
-    document.getElementById("btn-export").addEventListener("click", () => this.exportCurrent());
+    document.getElementById("btn-export").addEventListener("click", () => this.openConvertPanel(true));
+    document.getElementById("btn-convert").addEventListener("click", () => this.openConvertPanel(false));
     document.getElementById("btn-theme").addEventListener("click", () => this.toggleTheme());
     document.getElementById("btn-outline").addEventListener("click", () => this.toggleOutline());
     document.getElementById("btn-sidebar").addEventListener("click", () => this.toggleSidebar());
 
     // 全局快捷键
     document.addEventListener("keydown", (e) => this._onGlobalKey(e));
-
-    // 文件拖拽打开（Tauri 后端 emit 的 file-drop 事件）
-    api.onFileDrop(async (files) => {
-      if (!files || !files.length) return;
-      for (const f of files) {
-        try {
-          const content = await api.readFile(f);
-          const name = f.split(/[\\\/]/).pop();
-          this.newTab(content, name, f);
-        } catch (e) {
-          console.warn("拖拽打开失败:", e);
-        }
-      }
+    // 光标位置反馈 + 打字机/聚焦模式跟随
+    document.addEventListener("selectionchange", () => {
+      this._updateCursor();
+      this._followCursor();
     });
+
+    // 文件拖拽打开：自动识别格式，非 Markdown 先转换再打开
+    api.onFileDrop((files) => this._handleDroppedFiles(files));
+    api.onFileDropHover((ok) => document.body.classList.toggle("file-drop-active", !!ok));
 
     // 右键上下文菜单（复制为 HTML/纯文本/源码）
     this._initContextMenu();
@@ -141,13 +150,647 @@ class App {
     document.getElementById("graph-close").addEventListener("click", () => this.toggleGraph(false));
 
     // 一键发布
-    document.getElementById("btn-publish").addEventListener("click", () => this.publishTo());
+    document.getElementById("btn-publish").addEventListener("click", () => this.openPublishPanel());
+    document.getElementById("publish-close").addEventListener("click", () => document.getElementById("publish-modal").classList.add("hidden"));
+    document.getElementById("publish-add").addEventListener("click", () => this._addPublishPlatform());
 
     // 格式工具栏
     this._initFormatToolbar();
 
     // 模式切换
     document.getElementById("btn-mode").addEventListener("click", () => this.toggleMode());
+
+    // 格式转换中心
+    this._bindConvertUI();
+
+    // Typora 式编辑增强
+    this._bindFindReplace();
+    this._initBlockDrag();
+    document.getElementById("btn-typewriter").addEventListener("click", () => this.toggleTypewriter());
+    document.getElementById("btn-focus").addEventListener("click", () => this.toggleFocusMode());
+  }
+
+  /** 块拖拽排序：从块左侧手柄区域按下并拖动 */
+  _initBlockDrag() {
+    let dragging = null;
+    let dragOver = null;
+
+    this.editorEl.addEventListener("mousedown", (e) => {
+      if (this.editor.editing || this.editor.suppress || e.button !== 0) return;
+      const block = e.target.closest("#editor > *");
+      if (!block || !block.dataset.blockIndex) return;
+      const rect = block.getBoundingClientRect();
+      // 手柄区域：块左边界外侧 32~6px（对应 CSS ::before）
+      if (e.clientX < rect.left - 32 || e.clientX > rect.left - 6) return;
+      e.preventDefault();
+      dragging = block;
+      block.classList.add("drag-source");
+      document.body.style.cursor = "grabbing";
+    });
+
+    document.addEventListener("mousemove", (e) => {
+      if (!dragging) return;
+      const target = document.elementFromPoint(e.clientX, e.clientY)?.closest("#editor > *");
+      if (dragOver && dragOver !== target) dragOver.classList.remove("drag-over");
+      if (target && target !== dragging && this.editorEl.contains(target)) {
+        target.classList.add("drag-over");
+        dragOver = target;
+      } else {
+        dragOver = null;
+      }
+    });
+
+    document.addEventListener("mouseup", () => {
+      if (!dragging) return;
+      if (dragOver && dragOver !== dragging) {
+        const from = Number(dragging.dataset.blockIndex);
+        const to = Number(dragOver.dataset.blockIndex);
+        dragOver.classList.remove("drag-over");
+        if (Number.isInteger(from) && Number.isInteger(to)) this._reorderBlocks(from, to);
+      }
+      dragging.classList.remove("drag-source");
+      dragging = null;
+      dragOver = null;
+      document.body.style.cursor = "";
+    });
+  }
+
+  /** 按源码块索引重排 */
+  _reorderBlocks(from, to) {
+    if (this.editor.editingBlock) this.editor.commitBlockEdit();
+    const parts = this.editor._splitSource(this.editor.getContent());
+    if (from < 0 || from >= parts.length || to < 0 || to >= parts.length) return;
+    const [moved] = parts.splice(from, 1);
+    parts.splice(to, 0, moved);
+    const next = parts.join("\n\n");
+    this.editor.setContent(next);
+    this._onContentChange(next, true);
+    this._toast("已调整块顺序");
+  }
+
+  // ============ Typora 式编辑增强 ============
+
+  /** 绑定文档内查找替换 */
+  _bindFindReplace() {
+    const input = document.getElementById("find-input");
+    input.addEventListener("input", () => this._doFind(true));
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        this._findNavigate(e.shiftKey ? -1 : 1);
+      }
+    });
+    document.getElementById("find-prev").addEventListener("click", () => this._findNavigate(-1));
+    document.getElementById("find-next").addEventListener("click", () => this._findNavigate(1));
+    document.getElementById("find-close").addEventListener("click", () => this.closeFindPanel());
+    document.getElementById("replace-one").addEventListener("click", () => this._doReplace(false));
+    document.getElementById("replace-all").addEventListener("click", () => this._doReplace(true));
+  }
+
+  /** 打开/关闭查找面板 */
+  toggleFindPanel() {
+    const panel = document.getElementById("find-panel");
+    const willOpen = panel.classList.contains("hidden");
+    panel.classList.toggle("hidden", !willOpen);
+    if (willOpen) {
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed) document.getElementById("find-input").value = sel.toString().slice(0, 100);
+      setTimeout(() => {
+        const input = document.getElementById("find-input");
+        input.focus();
+        input.select();
+      }, 30);
+      this._doFind(true);
+    } else {
+      this._clearFindHighlights();
+    }
+  }
+
+  closeFindPanel() {
+    document.getElementById("find-panel").classList.add("hidden");
+    this._clearFindHighlights();
+  }
+
+  _clearFindHighlights() {
+    this.editorEl.querySelectorAll(".find-hit").forEach((el) => {
+      const parent = el.parentNode;
+      while (el.firstChild) parent.insertBefore(el.firstChild, el);
+      parent.removeChild(el);
+      parent.normalize();
+    });
+    this.findMatches = [];
+    this.findIndex = -1;
+  }
+
+  /** 在当前文档中查找（在渲染 DOM 上高亮） */
+  _doFind(reset) {
+    const query = document.getElementById("find-input").value.trim();
+    this._clearFindHighlights();
+    if (!query) {
+      document.getElementById("find-count").textContent = "0 / 0";
+      return;
+    }
+    const walker = document.createTreeWalker(this.editorEl, NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) => (node.parentElement?.closest(".find-hit") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+    });
+    const nodes = [];
+    let n;
+    while ((n = walker.nextNode())) nodes.push(n);
+
+    const lower = query.toLowerCase();
+    this.findMatches = [];
+    for (const node of nodes) {
+      const text = node.textContent;
+      let pos = text.toLowerCase().indexOf(lower);
+      if (pos < 0) continue;
+      const frag = document.createDocumentFragment();
+      let from = 0;
+      while (pos >= 0) {
+        if (pos > from) frag.appendChild(document.createTextNode(text.slice(from, pos)));
+        const mark = document.createElement("span");
+        mark.className = "find-hit";
+        mark.textContent = text.slice(pos, pos + query.length);
+        frag.appendChild(mark);
+        this.findMatches.push(mark);
+        from = pos + query.length;
+        pos = text.toLowerCase().indexOf(lower, from);
+      }
+      if (from < text.length) frag.appendChild(document.createTextNode(text.slice(from)));
+      node.parentNode.replaceChild(frag, node);
+    }
+    this.findIndex = this.findMatches.length ? 0 : -1;
+    this._updateFindState();
+  }
+
+  _updateFindState() {
+    const total = this.findMatches?.length || 0;
+    document.getElementById("find-count").textContent = total ? `${this.findIndex + 1} / ${total}` : `0 / 0`;
+    this.findMatches?.forEach((m, i) => m.classList.toggle("current", i === this.findIndex));
+    this.findMatches?.[this.findIndex]?.scrollIntoView({ block: "center" });
+  }
+
+  _findNavigate(dir) {
+    if (!this.findMatches?.length) return;
+    this.findIndex = (this.findIndex + dir + this.findMatches.length) % this.findMatches.length;
+    this._updateFindState();
+  }
+
+  /** 替换：在 Markdown 源码层面操作，避免破坏渲染结构 */
+  _doReplace(all) {
+    const query = document.getElementById("find-input").value.trim();
+    if (!query) return;
+    const replacement = document.getElementById("replace-input").value;
+    const source = this.editor.getContent();
+    const count = source.split(query).length - 1;
+    if (!count) {
+      this._toast("未找到匹配项");
+      return;
+    }
+    const next = all ? source.split(query).join(replacement) : this._replaceNth(source, query, replacement, this.findIndex + 1 || 1);
+    this.editor.setContent(next);
+    this._onContentChange(next, true);
+    this._doFind(true);
+    this._toast(all ? `已替换 ${count} 处` : "已替换 1 处");
+  }
+
+  _replaceNth(source, query, replacement, n) {
+    let idx = -1;
+    for (let i = 0; i < n; i++) idx = source.indexOf(query, idx + 1);
+    return source.slice(0, idx) + replacement + source.slice(idx + query.length);
+  }
+
+  /** 打字机模式：光标所在行滚动到视口中央 */
+  toggleTypewriter() {
+    this.typewriter = !this.typewriter;
+    this.editorEl.classList.toggle("typewriter", this.typewriter);
+    document.getElementById("btn-typewriter").classList.toggle("active", this.typewriter);
+    localStorage.setItem("md-typewriter", this.typewriter ? "on" : "off");
+    this._toast(this.typewriter ? "打字机模式已开启" : "打字机模式已关闭");
+  }
+
+  /** 聚焦模式：淡化非当前块 */
+  toggleFocusMode() {
+    this.focusMode = !this.focusMode;
+    this.editorEl.classList.toggle("focus-mode", this.focusMode);
+    document.getElementById("btn-focus").classList.toggle("active", this.focusMode);
+    localStorage.setItem("md-focus", this.focusMode ? "on" : "off");
+    this._toast(this.focusMode ? "聚焦模式已开启" : "聚焦模式已关闭");
+  }
+
+  /** 打字机模式跟随光标；聚焦模式高亮当前块 */
+  _followCursor() {
+    if (!this.typewriter && !this.focusMode) return;
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount) return;
+    const node = sel.anchorNode;
+    if (!node || !this.editorEl.contains(node)) return;
+    const el = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+    const block = el?.closest("p,h1,h2,h3,h4,h5,h6,li,pre,blockquote,tr");
+    if (this.focusMode) {
+      this.editorEl.querySelectorAll(".focus-current").forEach((b) => b.classList.remove("focus-current"));
+      block?.classList.add("focus-current");
+    }
+    if (this.typewriter) {
+      const rect = sel.getRangeAt(0).getBoundingClientRect();
+      const containerRect = document.getElementById("editor-container").getBoundingClientRect();
+      if (rect.height) {
+        const delta = rect.top - containerRect.top - containerRect.height / 2 + rect.height / 2;
+        document.getElementById("editor-container").scrollTop += delta;
+      }
+    }
+  }
+
+  /** 绑定格式转换中心事件 */
+  _bindConvertUI() {
+    const modal = document.getElementById("convert-modal");
+    const zone = document.getElementById("convert-dropzone");
+    const fileInput = document.getElementById("convert-file");
+    const fromSel = document.getElementById("convert-from");
+    const toSel = document.getElementById("convert-to");
+
+    document.getElementById("convert-close").addEventListener("click", () => modal.classList.add("hidden"));
+    document.getElementById("convert-cancel").addEventListener("click", () => modal.classList.add("hidden"));
+    document.getElementById("convert-run").addEventListener("click", () => this._runConvert());
+
+    zone.addEventListener("click", (e) => {
+      if (e.target.id === "convert-usecurrent") return;
+      fileInput.click();
+    });
+    document.getElementById("convert-usecurrent").addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.openConvertPanel(true);
+    });
+    fileInput.addEventListener("change", () => {
+      if (fileInput.files?.[0]) this._setConvertSource(fileInput.files[0]);
+      fileInput.value = "";
+    });
+
+    zone.addEventListener("dragover", (e) => { e.preventDefault(); zone.classList.add("dragover"); });
+    zone.addEventListener("dragleave", () => zone.classList.remove("dragover"));
+    zone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      zone.classList.remove("dragover");
+      const file = e.dataTransfer?.files?.[0];
+      if (file) this._setConvertSource(file);
+    });
+
+    fromSel.addEventListener("change", () => {
+      this._updateConvertOptions();
+    });
+    toSel.addEventListener("change", () => {
+      document.getElementById("convert-result").classList.add("hidden");
+    });
+
+    document.getElementById("convert-open").addEventListener("click", () => this._openConvertResult());
+    document.getElementById("convert-save").addEventListener("click", () => {
+      const r = this.convertState?.result;
+      if (!r?.blob) return;
+      downloadBlob(r.blob, r.name);
+      this._toast(`已下载 ${r.name}`);
+    });
+  }
+
+  /** 打开转换面板；useCurrent=true 时使用当前编辑文档作为输入 */
+  openConvertPanel(useCurrent = false) {
+    const tab = this.tabs.find((t) => t.id === this.activeTabId);
+    if (useCurrent && !tab) {
+      this._toast("请先打开一个文档，或在转换中心选择文件", 3500);
+    }
+    this.convertState = {
+      sourceName: null, sourceData: null, sourceFormat: null,
+      useCurrent: false, result: null,
+    };
+    const fromSel = document.getElementById("convert-from");
+    const sourceEl = document.getElementById("convert-source");
+    const resultEl = document.getElementById("convert-result");
+    resultEl.classList.add("hidden");
+    this._setConvertStatus("");
+
+    if (useCurrent && tab) {
+      if (this.editor.editingBlock) this.editor.commitBlockEdit();
+      this.convertState.useCurrent = true;
+      this.convertState.sourceFormat = "markdown";
+      this.convertState.sourceName = tab.name;
+      sourceEl.textContent = `当前文档：${tab.name}`;
+      fromSel.value = "markdown";
+      fromSel.disabled = true;
+    } else {
+      sourceEl.textContent = "未选择文件";
+      fromSel.disabled = false;
+    }
+    this._updateConvertOptions();
+    document.getElementById("convert-modal").classList.remove("hidden");
+  }
+
+  /** 设置待转换文件，自动识别格式 */
+  async _setConvertSource(file) {
+    const fmt = detectFormat(file.name);
+    if (!fmt) {
+      this._setConvertStatus(`不支持的文件格式「.${extOf(file.name)}」。可转换：Markdown / PDF / Word(.docx) / HTML。`, "error");
+      return;
+    }
+    try {
+      const data = await file.arrayBuffer();
+      this.convertState.sourceName = file.name;
+      this.convertState.sourceData = data;
+      this.convertState.sourceFormat = fmt;
+      this.convertState.useCurrent = false;
+      this.convertState.result = null;
+      document.getElementById("convert-source").textContent = file.name;
+      const fromSel = document.getElementById("convert-from");
+      fromSel.disabled = false;
+      fromSel.value = fmt;
+      document.getElementById("convert-result").classList.add("hidden");
+      this._updateConvertOptions();
+      this._setConvertStatus(`已识别为 ${formatLabel(fmt)}，请选择目标格式。`);
+    } catch (e) {
+      this._setConvertStatus(`读取文件失败：${friendlyError(e)}`, "error");
+    }
+  }
+
+  /** 根据源格式禁用不支持的目标格式 */
+  _updateConvertOptions() {
+    const from = document.getElementById("convert-from").value;
+    const toSel = document.getElementById("convert-to");
+    for (const opt of toSel.options) opt.disabled = !canConvert(from, opt.value) || opt.value === from;
+    if (toSel.value === from || !canConvert(from, toSel.value)) {
+      const first = Array.from(toSel.options).find((o) => !o.disabled);
+      if (first) toSel.value = first.value;
+    }
+  }
+
+  _setConvertStatus(msg, cls = "") {
+    const el = document.getElementById("convert-status");
+    el.textContent = msg || "";
+    el.className = "convert-status" + (cls ? " " + cls : "");
+  }
+
+  /** 执行转换 */
+  async _runConvert() {
+    const from = document.getElementById("convert-from").value;
+    const to = document.getElementById("convert-to").value;
+    const st = this.convertState;
+    if (!st) return;
+
+    if (!st.useCurrent && !st.sourceData) {
+      this._setConvertStatus("请先选择要转换的文件。", "error");
+      return;
+    }
+    if (from === to) {
+      this._setConvertStatus("源格式与目标格式相同，无需转换。", "error");
+      return;
+    }
+    if (!canConvert(from, to)) {
+      this._setConvertStatus(`不支持 ${formatLabel(from)} → ${formatLabel(to)} 的转换。`, "error");
+      return;
+    }
+
+    const runBtn = document.getElementById("convert-run");
+    runBtn.disabled = true;
+    this._setConvertStatus("正在转换，请稍候…");
+
+    try {
+      const base = (st.sourceName || "文档").replace(/\.[^.]+$/, "");
+      const progress = (p) => this._setConvertStatus(`解析中… ${Math.round(p * 100)}%`);
+      let md = "";
+      let blob = null;
+      let name = base + ".md";
+      let preview = "";
+      let ir = null;
+
+      // 输入预处理：PDF→Word 走 IR 直连以保留表格/列表结构，其余统一先转 Markdown
+      if (from === "pdf" && to === "word" && !st.useCurrent) {
+        ir = await pdfToIR(st.sourceData, progress);
+      } else if (st.useCurrent) {
+        if (this.editor.editingBlock) this.editor.commitBlockEdit();
+        md = this.editor.getContent();
+      } else if (from === "markdown") {
+        md = new TextDecoder("utf-8").decode(st.sourceData);
+      } else {
+        md = await fileToMarkdown(st.sourceData, st.sourceName, progress);
+      }
+
+      if (to === "word") {
+        blob = ir ? await irToDocx(ir) : await markdownToDocx(md, await this._collectDocxImages(md, st));
+        name = base + ".docx";
+        preview = "（Word 二进制文件，已生成，可直接下载）";
+      } else {
+        if (ir) md = irToMarkdown(ir);
+        if (to === "markdown") {
+          blob = textBlob(md);
+        } else if (to === "html") {
+          const full = await this._renderExportHtml({ name: base + ".md", content: md });
+          blob = textBlob(full, "text/html;charset=utf-8");
+          name = base + ".html";
+          preview = "（HTML 文件已生成，包含完整样式与渲染后的公式/图表，可直接下载）";
+        } else if (to === "epub") {
+          blob = await this._exportEpub({ name: base + ".md", content: md });
+          name = base + ".epub";
+          preview = "（EPUB 电子书已生成，可直接下载）";
+        } else if (to === "pdf") {
+          // PDF 走浏览器打印管线：在打印对话框中选择"另存为 PDF"
+          await this._printMarkdown(md, base);
+          this._setConvertStatus("已打开打印窗口，请在对话框中选择「另存为 PDF」。", "success");
+          runBtn.disabled = false;
+          return;
+        }
+        preview = preview || md;
+      }
+
+      st.result = { blob, name, text: md };
+      document.getElementById("convert-preview").textContent = preview || "";
+      document.getElementById("convert-result-meta").textContent = `${name} · ${(blob.size / 1024).toFixed(1)} KB`;
+      document.getElementById("convert-save").disabled = false;
+      document.getElementById("convert-open").disabled = false;
+      document.getElementById("convert-result").classList.remove("hidden");
+      this._setConvertStatus(`转换完成：${formatLabel(from)} → ${formatLabel(to)}`, "success");
+    } catch (e) {
+      console.error("转换失败", e);
+      this._setConvertStatus(friendlyError(e), "error");
+      document.getElementById("convert-result").classList.add("hidden");
+    } finally {
+      runBtn.disabled = false;
+    }
+  }
+
+  /** 转换结果以 Markdown 标签打开（不关联原始二进制路径，避免覆盖） */
+  _openConvertResult() {
+    const r = this.convertState?.result;
+    if (!r?.text) return;
+    this.newTab(r.text, r.name.replace(/\.[^.]+$/, "") + ".md", null);
+    document.getElementById("convert-modal").classList.add("hidden");
+  }
+
+  /** 拖入文件后自动识别格式并打开（非 Markdown 自动转换） */
+  async _handleDroppedFiles(paths) {
+    if (!paths || !paths.length) return;
+    for (const p of paths) {
+      const name = this._baseName(p);
+      const fmt = detectFormat(name);
+      if (!fmt) {
+        this._toast(`已跳过不支持的文件：${name}`, 4000);
+        continue;
+      }
+      try {
+        if (fmt === "markdown") {
+          const content = await api.readFile(p);
+          this._openFileTab(content, name, p);
+        } else {
+          this._toast(`正在转换 ${name}…`, 4000);
+          const bytes = await api.readFileBytes(p);
+          const md = await fileToMarkdown(bytes, name);
+          this.newTab(md, name.replace(/\.[^.]+$/, "") + ".md", null);
+          this._toast(`已将 ${name} 转换为 Markdown 并打开`, 4000);
+        }
+      } catch (e) {
+        console.warn("拖拽打开失败", e);
+        this._toast(`打开「${name}」失败：${friendlyError(e)}`, 6000);
+      }
+    }
+  }
+
+  /** Web 版：弹出浏览器文件选择框，返回 File[] */
+  _pickBrowserFiles(multiple = true) {
+    return new Promise((resolve) => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = ".md,.markdown,.mdx,.txt,.pdf,.docx,.html,.htm,.epub";
+      input.multiple = multiple;
+      input.style.display = "none";
+      document.body.appendChild(input);
+      let done = false;
+      const finish = (files) => {
+        if (done) return;
+        done = true;
+        input.remove();
+        resolve(files);
+      };
+      input.addEventListener("change", () => finish(Array.from(input.files || [])));
+      // 取消选择时 change 不触发，用 cancel 事件兜底（Chrome 113+）
+      input.addEventListener("cancel", () => finish([]));
+      input.click();
+    });
+  }
+
+  /** Web 版：把浏览器 File 送进与桌面版相同的打开链路 */
+  async _openBrowserFile(file) {
+    const name = file.name;
+    const fmt = detectFormat(name);
+    if (!fmt) {
+      this._toast(`不支持的文件格式：${name}`, 5000);
+      return;
+    }
+    try {
+      if (fmt === "markdown") {
+        this._openFileTab(await file.text(), name, null);
+      } else {
+        this._toast(`正在转换 ${name}…`, 4000);
+        const md = await fileToMarkdown(new Uint8Array(await file.arrayBuffer()), name);
+        this.newTab(md, name.replace(/\.[^.]+$/, "") + ".md", null);
+        this._toast(`已将 ${name} 转换为 Markdown 并打开`, 4000);
+      }
+    } catch (e) {
+      console.warn("浏览器打开失败", e);
+      this._toast(`打开「${name}」失败：${friendlyError(e)}`, 6000);
+    }
+  }
+
+  /**
+   * Web 版初始化：隐藏依赖本地文件系统的入口，装上整窗拖拽。
+   * 桌面版不执行任何一条。
+   */
+  _initWebMode() {
+    if (api.env.isTauri) return;
+    // 依赖本地磁盘的功能在浏览器里没有对应能力，直接隐藏，避免点了报错
+    // （自定义 CSS 走 localStorage，浏览器可用，保留）
+    for (const id of ["btn-git", "btn-graph", "btn-publish"]) {
+      document.getElementById(id)?.classList.add("hidden");
+    }
+    // 侧边栏文件树改为上传提示
+    const tree = document.getElementById("file-tree");
+    if (tree) {
+      tree.innerHTML = `
+        <div class="tree-guide">
+          <div class="guide-icon">🌐</div>
+          <div class="guide-text">Web 版直接拖入文件<br/>或点标题栏 📂 打开</div>
+          <button class="guide-btn" id="guide-web-open">选择文件</button>
+        </div>`;
+      document.getElementById("guide-web-open")?.addEventListener("click", () => this.openFile());
+    }
+    // 整窗拖拽：编辑器内部（图片）与转换面板已 preventDefault/stopPropagation，这里只兜底
+    window.addEventListener("dragover", (e) => e.preventDefault());
+    window.addEventListener("drop", async (e) => {
+      if (e.defaultPrevented) return;
+      const files = Array.from(e.dataTransfer?.files || []);
+      if (!files.length) return;
+      e.preventDefault();
+      for (const f of files) await this._openBrowserFile(f);
+    });
+  }
+
+  /** 收集 Markdown 中可嵌入 Word 的图片（本地相对路径 / data URI） */
+  async _collectDocxImages(md, st) {
+    const map = new Map();
+    const re = /!\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
+    const srcs = Array.from(md.matchAll(re), (m) => m[1]);
+    let base = "";
+    if (st?.useCurrent) {
+      const tab = this.tabs.find((t) => t.id === this.activeTabId);
+      base = tab?.path ? tab.path.replace(/[\\/][^\\/]+$/, "") : "";
+    }
+
+    for (const src of srcs) {
+      try {
+        let bytes;
+        if (/^data:image\//i.test(src)) {
+          const b64 = src.split(",")[1];
+          if (!b64) continue;
+          const bin = atob(b64);
+          bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        } else if (!base || /^[a-z]+:\/\//i.test(src)) {
+          continue; // 文件模式无基准目录；远程 URL 不下载
+        } else {
+          const full = base.replace(/[\\/]+$/, "") + "/" + src.replace(/\\/g, "/");
+          bytes = new Uint8Array(await api.readFileBytes(full));
+        }
+
+        const url = URL.createObjectURL(new Blob([bytes]));
+        const img = new Image();
+        try {
+          await new Promise((resolve, reject) => {
+            img.onload = resolve;
+            img.onerror = reject;
+            img.src = url;
+          });
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+        const iw = img.naturalWidth || 500;
+        const ih = img.naturalHeight || 300;
+        const scale = Math.min(1, 500 / iw);
+        map.set(src, {
+          data: bytes,
+          width: Math.max(1, Math.round(iw * scale)),
+          height: Math.max(1, Math.round(ih * scale)),
+        });
+      } catch {
+        // 单张图片失败不影响整体转换，保留占位文本
+      }
+    }
+    return map;
+  }
+
+  /** 打印 Markdown 为 PDF（浏览器打印对话框另存为 PDF） */
+  async _printMarkdown(md, title) {
+    const fullHtml = await this._renderExportHtml({ name: title + ".md", content: md });
+    const w = window.open("", "_blank");
+    if (!w) throw new ConvertError("请允许弹窗以导出 PDF", "POPUP_BLOCKED");
+    w.document.write(fullHtml);
+    w.document.close();
+    w.focus();
+    setTimeout(() => w.print(), 800);
   }
 
   /** 切换源码/渲染模式 */
@@ -163,55 +806,28 @@ class App {
       btn.title = "切换到源码模式";
       this._toast("渲染模式");
     }
+    this._syncButtonStates();
   }
 
   _initFormatToolbar() {
     const toolbar = document.getElementById("format-toolbar");
-    // 收起/展开
     const toggle = document.getElementById("toolbar-toggle");
-    // 动态创建展开按钮
-    const expand = document.createElement("button");
-    expand.id = "toolbar-expand";
-    expand.textContent = "▴";
-    expand.title = "展开工具栏";
-    expand.style.position = "absolute";
-    expand.style.right = "12px";
-    expand.style.top = "var(--titlebar-height)";
-    document.body.appendChild(expand);
-    expand.classList.add("show");
-    expand.style.display = "none";
+    const expand = document.getElementById("toolbar-expand");
 
-    const collapse = () => {
-      toolbar.classList.add("collapsed");
-      expand.style.display = "block";
+    // 单一状态源：类名 + localStorage，避免内联样式与 MutationObserver 重复逻辑
+    const setCollapsed = (collapsed) => {
+      toolbar.classList.toggle("collapsed", collapsed);
+      expand.classList.toggle("show", collapsed);
+      localStorage.setItem("md-toolbar", collapsed ? "collapsed" : "open");
     };
-    const expandFn = () => {
-      toolbar.classList.remove("collapsed");
-      expand.style.display = "none";
-    };
-    toggle.addEventListener("click", collapse);
-    expand.addEventListener("click", expandFn);
+    toggle.addEventListener("click", () => setCollapsed(true));
+    expand.addEventListener("click", () => setCollapsed(false));
+    setCollapsed(localStorage.getItem("md-toolbar") === "collapsed");
 
-    // 工具栏记忆
-    if (localStorage.getItem("md-toolbar") === "collapsed") collapse();
-
-    // 格式按钮
     toolbar.addEventListener("click", (e) => {
       const btn = e.target.closest(".ft-btn");
-      if (!btn) return;
-      const fmt = btn.dataset.fmt;
-      this._insertFormat(fmt);
+      if (btn) this._insertFormat(btn.dataset.fmt);
     });
-
-    // 工具栏记忆
-    if (localStorage.getItem("md-toolbar") === "collapsed") {
-      toolbar.classList.add("collapsed");
-      expand.style.display = "block";
-    }
-    // 工具栏状态保存
-    new MutationObserver(() => {
-      localStorage.setItem("md-toolbar", toolbar.classList.contains("collapsed") ? "collapsed" : "open");
-    }).observe(toolbar, { attributes: true, attributeFilter: ["class"] });
   }
 
   /** 插入格式 markdown（适配双模式） */
@@ -355,6 +971,7 @@ class App {
 
   /** 切换 Git 面板 */
   toggleGitPanel(open) {
+    if (!api.env.isTauri) { this._toast("Git 面板需要桌面版（读取本地仓库）", 4000); return; }
     const panel = document.getElementById("git-panel");
     const willOpen = open !== undefined ? open : panel.classList.contains("hidden");
     panel.classList.toggle("hidden", !willOpen);
@@ -491,6 +1108,7 @@ class App {
 
   /** 切换文档图谱 */
   toggleGraph(open) {
+    if (!api.env.isTauri) { this._toast("文档图谱需要桌面版（扫描本地目录）", 4000); return; }
     const modal = document.getElementById("graph-modal");
     const willOpen = open !== undefined ? open : modal.classList.contains("hidden");
     modal.classList.toggle("hidden", !willOpen);
@@ -557,73 +1175,102 @@ class App {
     });
   }
 
-  /** 一键发布到平台 */
-  async publishTo() {
+  /** 打开一键发布面板 */
+  openPublishPanel() {
+    if (!api.env.isTauri) { this._toast("一键发布需要桌面版（写入本地目录）", 4000); return; }
     const tab = this.tabs.find((t) => t.id === this.activeTabId);
-    if (!tab) return;
-    // 合并预设平台与用户自定义平台
+    if (!tab) {
+      this._toast("请先打开一个文档", 3000);
+      return;
+    }
+    document.getElementById("publish-modal").classList.remove("hidden");
+    this._renderPublishList();
+  }
+
+  /** 渲染发布平台列表 */
+  _renderPublishList() {
     const defaults = [
       { name: "知乎", url: "https://zhuanlan.zhihu.com/write", adapt: "wechat" },
       { name: "微信公众号", url: "https://mp.weixin.qq.com/", adapt: "wechat" },
       { name: "语雀", url: "https://www.yuque.com/new", adapt: "normal" },
       { name: "掘金", url: "https://juejin.cn/editor/drafts/new?v=2", adapt: "normal" },
     ];
-    const custom = JSON.parse(localStorage.getItem("md-publish-platforms") || "[]");
-    const all = [...defaults, ...custom];
-    // 构建选项
-    let opts = "选择发布平台（输入数字，0 = 添加自定义平台）：\n";
-    all.forEach((p, i) => { opts += `${i + 1} = ${p.name}${p.url ? "" : "（仅复制）"}\n`; });
-    opts += "0 = 添加自定义平台";
-    const choice = prompt(opts, "1");
-    const idx = parseInt((choice || "").trim(), 10);
-    if (idx === 0) {
-      this._addPublishPlatform();
-      return;
-    }
-    const p = all[idx - 1];
-    if (!p) return;
-    const inner = await this._renderExportHtml(tab);
-    const body = inner.match(/<body>([\s\S]*)<\/body>/)?.[1] || inner;
-    let html = body;
-    if (p.adapt === "wechat") {
-      html = this._inlineStyles(body);
-    }
-    await this._copyToClipboard(html, html.replace(/<[^>]+>/g, ""));
-    this._toast(`已复制${p.name}适配内容，即将打开发布页`);
-    if (p.url) {
-      setTimeout(() => window.open(p.url, "_blank"), 800);
-    } else {
-      alert(`${p.name}：内容已复制，请粘贴到你的编辑器`);
+    let custom = [];
+    try { custom = JSON.parse(localStorage.getItem("md-publish-platforms") || "[]"); } catch { /* ignore */ }
+    const list = document.getElementById("publish-list");
+    list.innerHTML = "";
+    for (const p of [...defaults, ...custom]) {
+      const item = document.createElement("div");
+      item.className = "publish-item";
+      const name = document.createElement("span");
+      name.textContent = p.name;
+      const note = document.createElement("small");
+      note.textContent = p.url ? (p.adapt === "wechat" ? "微信适配 · 打开发布页" : "打开发布页") : "仅复制";
+      item.append(name, note);
+      item.addEventListener("click", () => this._publishToPlatform(p));
+      list.appendChild(item);
     }
   }
 
-  /** 添加自定义发布平台 */
+  /** 复制适配内容并打开发布页 */
+  async _publishToPlatform(p) {
+    const tab = this.tabs.find((t) => t.id === this.activeTabId);
+    if (!tab) return;
+    try {
+      const inner = await this._renderExportHtml(tab);
+      const body = inner.match(/<body>([\s\S]*)<\/body>/)?.[1] || inner;
+      const html = p.adapt === "wechat" ? this._inlineStyles(body) : body;
+      await this._copyToClipboard(html, html.replace(/<[^>]+>/g, ""));
+      document.getElementById("publish-modal").classList.add("hidden");
+      this._toast(`已复制${p.name}适配内容`);
+      if (p.url) setTimeout(() => window.open(p.url, "_blank"), 500);
+    } catch (e) {
+      this._toast(`发布准备失败：${e.message || e}`, 4000);
+    }
+  }
+
+  /** 添加自定义发布平台（表单输入，替代 prompt） */
   _addPublishPlatform() {
-    const name = prompt("平台名称（如：CSDN）");
-    if (!name) return;
-    const url = prompt("发布页 URL（留空则仅复制到剪贴板）") || "";
-    const adapt = confirm("该平台需要微信内联样式适配吗？\n确定 = 需要（微信公众号类）\n取消 = 不需要") ? "wechat" : "normal";
-    const custom = JSON.parse(localStorage.getItem("md-publish-platforms") || "[]");
+    const name = document.getElementById("publish-name").value.trim();
+    if (!name) {
+      this._toast("请输入平台名称");
+      return;
+    }
+    const url = document.getElementById("publish-url").value.trim();
+    const adapt = document.getElementById("publish-wechat").checked ? "wechat" : "normal";
+    let custom = [];
+    try { custom = JSON.parse(localStorage.getItem("md-publish-platforms") || "[]"); } catch { /* ignore */ }
     custom.push({ name, url, adapt });
     localStorage.setItem("md-publish-platforms", JSON.stringify(custom));
+    document.getElementById("publish-name").value = "";
+    document.getElementById("publish-url").value = "";
     this._toast(`已添加平台「${name}」`);
-    this.publishTo();
+    this._renderPublishList();
   }
 
   /** 微信适配：给元素加内联样式 */
   _inlineStyles(html) {
-    // 简单内联：包裹 section 加基本样式
-    const styled = html
-      .replace(/<h1/g, '<h1 style="font-size:22px;font-weight:bold;margin:1em 0 .5em"')
-      .replace(/<h2/g, '<h2 style="font-size:18px;font-weight:bold;margin:1em 0 .5em"')
-      .replace(/<h3/g, '<h3 style="font-size:16px;font-weight:bold;margin:1em 0 .5em"')
-      .replace(/<p/g, '<p style="margin:.6em 0;line-height:1.7"')
-      .replace(/<pre/g, '<pre style="background:#f6f8fa;padding:14px;border-radius:6px;overflow:auto;font-size:13px"')
-      .replace(/<blockquote/g, '<blockquote style="border-left:4px solid #dfe2e5;padding:4px 16px;color:#666;margin:1em 0"')
-      .replace(/<code/g, '<code style="background:#f6f8fa;padding:2px 5px;border-radius:3px;font-size:.9em"')
-      .replace(/<img/g, '<img style="max-width:100%"')
-      .replace(/<a /g, '<a style="color:#4183c4" ');
-    return `<section style="font-size:15px;color:#303133">${styled}</section>`;
+    // 通过 DOM 合并样式，避免字符串替换给已有 style 的元素生成重复属性
+    const wrap = document.createElement("div");
+    wrap.innerHTML = html;
+    const rules = {
+      H1: "font-size:22px;font-weight:bold;margin:1em 0 .5em",
+      H2: "font-size:18px;font-weight:bold;margin:1em 0 .5em",
+      H3: "font-size:16px;font-weight:bold;margin:1em 0 .5em",
+      P: "margin:.6em 0;line-height:1.7",
+      PRE: "background:#f6f8fa;padding:14px;border-radius:6px;overflow:auto;font-size:13px",
+      BLOCKQUOTE: "border-left:4px solid #dfe2e5;padding:4px 16px;color:#666;margin:1em 0",
+      CODE: "background:#f6f8fa;padding:2px 5px;border-radius:3px;font-size:.9em",
+      IMG: "max-width:100%",
+      A: "color:#4183c4",
+    };
+    for (const el of wrap.querySelectorAll("*")) {
+      const rule = rules[el.tagName];
+      if (!rule) continue;
+      const prev = el.getAttribute("style");
+      el.setAttribute("style", prev ? `${prev};${rule}` : rule);
+    }
+    return `<section style="font-size:15px;color:#303133">${wrap.innerHTML}</section>`;
   }
 
   /** 切换自定义 CSS 弹窗 */
@@ -757,10 +1404,9 @@ class App {
       if (relPath) {
         const md = `![${file.name || "图片"}](${relPath})`;
         this.editor.insertAtCursor(md);
-        tab.dirty = true;
-        document.getElementById("current-file-name").textContent = tab.name + " •";
-        this._renderTabs();
-        this._toast("图片已保存到 assets");
+        // 统一走内容变更回调，确保 tab.content 与编辑器 source 同步（否则自动保存会写回旧内容）
+        this._onContentChange(this.editor.getContent(), true);
+        this._toast("图片已保存到 assets 并插入");
       }
     } catch (e) {
       alert("保存图片失败: " + e);
@@ -821,8 +1467,18 @@ class App {
       await this._copyToClipboard(html, text);
       this._toast("已复制 HTML");
     } else if (action === "copy-md") {
-      // 从源码中找选中文本对应的 markdown（简化：直接复制选中文本，标称源码）
-      await this._copyToClipboard(text, text);
+      // 从源码中定位与选中文本对应的 Markdown 块，而不是把渲染文本冒充源码
+      const source = this.editor.getContent();
+      const needle = text.trim().replace(/\s+/g, " ").slice(0, 24);
+      let best = text;
+      for (const part of source.split(/\n{2,}/)) {
+        const plain = part.replace(/[#*`>\[\]()!~-]/g, "").replace(/\s+/g, " ").trim();
+        if (plain.includes(needle) || needle.includes(plain.slice(0, 24))) {
+          best = part.trim();
+          break;
+        }
+      }
+      await this._copyToClipboard(best, best);
       this._toast("已复制 Markdown 源码");
     }
   }
@@ -851,19 +1507,83 @@ class App {
     }
   }
 
-  /** 轻量提示 */
-  _toast(msg) {
+  /** 轻量提示（支持自定义时长） */
+  _toast(msg, duration = 1500) {
     const info = document.getElementById("status-info");
-    const old = info.textContent;
+    if (this._toastTimer) clearTimeout(this._toastTimer);
     info.textContent = msg;
-    setTimeout(() => { info.textContent = old; }, 1500);
+    this._toastTimer = setTimeout(() => {
+      this._toastTimer = null;
+      this._updateStatus();
+    }, duration);
   }
 
   _loadInitialContent() {
-    // 启动时创建一个欢迎标签
-    this.newTab(WELCOME, "欢迎.md");
     this._initSidebar();
     this._syncInitialUI();
+    this._restoreSession().then((restored) => {
+      if (!restored) {
+        // 仅首次启动显示欢迎页；之后即使会话为空也回空白文档，避免反复出现使用指南
+        if (localStorage.getItem("md-session-seen") === "1") this.newTab("", "未命名.md");
+        else this.newTab(WELCOME, "欢迎.md");
+      }
+    });
+  }
+
+  // ============ 会话持久化：启动时恢复上次打开的文档 ============
+
+  /** 防抖写入会话 */
+  _persistSession() {
+    if (this._sessionTimer) clearTimeout(this._sessionTimer);
+    this._sessionTimer = setTimeout(() => this._writeSession(), 300);
+  }
+
+  /** 序列化当前标签列表。未修改的欢迎页不参与持久化 */
+  _writeSession() {
+    localStorage.setItem("md-session-seen", "1");
+    const snap = {
+      activeTabId: this.activeTabId,
+      tabs: this.tabs
+        .filter((t) => !(t.name === "欢迎.md" && !t.path && !t.dirty))
+        .map((t) => ({ id: t.id, path: t.path, name: t.name, content: t.content, dirty: !!t.dirty })),
+    };
+    try {
+      localStorage.setItem("md-session", JSON.stringify(snap));
+    } catch {
+      // 超出容量：有路径且未修改的标签不存内容，恢复时从磁盘读取
+      snap.tabs = snap.tabs.map((t) => (t.path && !t.dirty ? { ...t, content: "" } : t));
+      try { localStorage.setItem("md-session", JSON.stringify(snap)); } catch { /* 放弃持久化 */ }
+    }
+  }
+
+  /** 恢复会话；无有效会话返回 false */
+  async _restoreSession() {
+    let snap;
+    try { snap = JSON.parse(localStorage.getItem("md-session") || "null"); } catch { snap = null; }
+    if (!snap || !Array.isArray(snap.tabs) || !snap.tabs.length) return false;
+
+    const tabs = [];
+    for (const t of snap.tabs) {
+      if (!t || typeof t.name !== "string") continue;
+      let content = typeof t.content === "string" ? t.content : "";
+      let dirty = !!t.dirty;
+      if (t.path && !dirty) {
+        // 从磁盘读取最新内容；磁盘不可读时退回缓存内容，缓存也没有则跳过
+        try {
+          content = await api.readFile(t.path);
+        } catch {
+          if (!content) continue;
+        }
+      }
+      tabs.push({ id: t.id || ("tab-" + Math.random().toString(36).slice(2)), path: t.path || null, name: t.name, content, dirty, editor: null });
+    }
+    if (!tabs.length) return false;
+
+    this.tabs = tabs;
+    const active = tabs.find((t) => t.id === snap.activeTabId) || tabs[0];
+    this._activateTab(active.id);
+    if (tabs.length > 1) this._toast(`已恢复上次打开的 ${tabs.length} 个文档`);
+    return true;
   }
 
   _syncInitialUI() {
@@ -872,12 +1592,32 @@ class App {
     // 应用主题
     const light = document.getElementById("theme-light");
     const dark = document.getElementById("theme-dark");
-    light.disabled = this.theme === "dark";
-    dark.disabled = this.theme !== "dark";
+    // 构建版中 light.css 会合并进主样式、其 link 元素不存在，需容错
+    if (light) light.disabled = this.theme === "dark";
+    if (dark) dark.disabled = this.theme !== "dark";
     document.documentElement.setAttribute("data-theme", this.theme);
+    this.editorEl.classList.toggle("typewriter", this.typewriter);
+    this.editorEl.classList.toggle("focus-mode", this.focusMode);
+    this._syncButtonStates();
+  }
+
+  /** 同步标题栏中有状态按钮的激活态 */
+  _syncButtonStates() {
+    const mark = (id, on) => document.getElementById(id)?.classList.toggle("active", !!on);
+    mark("btn-theme", this.theme === "dark");
+    mark("btn-outline", !this.outlineCollapsed);
+    mark("btn-sidebar", !this.sidebarCollapsed);
+    mark("btn-mode", !!this.editor?.editing);
+    mark("btn-typewriter", this.typewriter);
+    mark("btn-focus", this.focusMode);
   }
 
   async _initSidebar() {
+    // Web 版没有本地文件树，走单独的引导
+    if (!api.env.isTauri) {
+      this._initWebMode();
+      return;
+    }
     // 有记忆目录则显示文件树，否则显示选择目录引导（无论是否 Tauri）
     const dir = this.currentDir;
     if (dir) {
@@ -904,6 +1644,11 @@ class App {
 
   /** 选择 Windows 工作区目录 */
   async pickWorkspaceDir() {
+    // Web 版没有目录访问权限
+    if (!api.env.isTauri) {
+      this._toast("Web 版不支持打开本地文件夹，请直接拖入文件或点 📂 选择文件", 5000);
+      return;
+    }
     // 先弹文件选择对话框（可见 md 文件），选 md 文件后取其目录
     let dir = await api.pickDirViaFile();
     // 若用户取消文件选择，回退到文件夹选择对话框
@@ -1021,11 +1766,21 @@ class App {
 
   /** 新建标签页 */
   newTab(content = "", name = "未命名.md", path = null) {
+    if (typeof content !== "string") content = "";
     const id = "tab-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6);
     const tab = { id, path, name, content, dirty: false, editor: null };
     this.tabs.push(tab);
     this._renderTabs();
     this._activateTab(id, content);
+    // 首次真正打开外部文件时，移除未修改的欢迎页，避免用户误以为打开失败
+    if (path && tab.name !== "欢迎.md") {
+      const welcome = this.tabs.find((t) => t.name === "欢迎.md" && !t.path && !t.dirty);
+      if (welcome) {
+        this.tabs = this.tabs.filter((t) => t.id !== welcome.id);
+        this._renderTabs();
+      }
+    }
+    this._persistSession();
   }
 
   /** 激活标签 */
@@ -1044,6 +1799,7 @@ class App {
     }
     this._renderTabs();
     this._updateStatus();
+    this._persistSession();
   }
 
   /** 关闭标签 */
@@ -1062,6 +1818,7 @@ class App {
       this._activateTab(next.id);
     }
     this._renderTabs();
+    this._persistSession();
   }
 
   /** 内容变化回调 */
@@ -1069,6 +1826,7 @@ class App {
     const tab = this.tabs.find((t) => t.id === this.activeTabId);
     if (tab) {
       tab.content = content;
+      this._persistSession();
       if (dirty) {
         tab.dirty = true;
         document.getElementById("current-file-name").textContent = tab.name + " •";
@@ -1090,36 +1848,68 @@ class App {
           tab.dirty = false;
           document.getElementById("current-file-name").textContent = tab.name;
           this._renderTabs();
+          this._persistSession();
         } catch (e) {
-          /* 自动保存失败静默 */
+          this._toast(`自动保存失败：${e.message || e}`, 5000);
         }
       }
     }, 2000);
   }
 
-  /** 打开文件 */
+  /** 打开文件（全格式：非 Markdown 自动转换为 Markdown 后打开） */
   async openFile() {
-    const path = await api.openFile();
+    // Web 版：没有本地文件系统权限，改用浏览器文件选择框
+    if (!api.env.isTauri) {
+      const files = await this._pickBrowserFiles();
+      for (const f of files) await this._openBrowserFile(f);
+      return;
+    }
+    const path = await api.openAnyFile();
     if (!path) return;
     try {
-      const content = await api.readFile(path);
       const name = this._baseName(path);
-      // 记忆文件所在目录
-      const dir = path.replace(/[\\/][^\\/]+$/, "");
-      if (dir) {
-        this.currentDir = dir;
-        localStorage.setItem("md-lastdir", dir);
+      const fmt = detectFormat(name);
+      if (!fmt) {
+        this._toast(`不支持的文件格式：${name}`, 5000);
+        return;
       }
-      const existing = this.tabs.find((t) => t.path === path);
-      if (existing) {
-        this._activateTab(existing.id, content);
-        existing.content = content;
+      if (fmt === "markdown") {
+        this._openFileTab(await api.readFile(path), name, path);
       } else {
-        this.newTab(content, name, path);
+        this._toast(`正在转换 ${name}…`, 4000);
+        const md = await fileToMarkdown(await api.readFileBytes(path), name);
+        this.newTab(md, name.replace(/\.[^.]+$/, "") + ".md", null);
+        this._toast(`已将 ${name} 转换为 Markdown 并打开`, 4000);
       }
     } catch (e) {
-      alert("打开失败: " + e);
+      this._toast(`打开失败：${friendlyError(e)}`, 6000);
     }
+  }
+
+  /** 打开文件并以 Markdown 标签承载（记忆目录、去重） */
+  _openFileTab(content, name, path, sourceFormat = "markdown") {
+    // 强制同步：确保传入的是字符串内容，避免 invoke 返回异常对象时静默显示欢迎页
+    if (typeof content !== "string") {
+      this._toast(`文件内容读取异常（${typeof content}），请重试`, 5000);
+      return;
+    }
+    const dir = path.replace(/[\\/][^\\/]+$/, "");
+    if (dir) {
+      this.currentDir = dir;
+      localStorage.setItem("md-lastdir", dir);
+    }
+    const existing = this.tabs.find((t) => t.path === path);
+    if (existing) {
+      this._activateTab(existing.id, content);
+      existing.content = content;
+    } else {
+      this.newTab(content, name, path);
+    }
+    // 二次校验：激活后确认编辑器源码与文件内容一致
+    if (this.editor.getContent() !== content) {
+      this.editor.setContent(content);
+    }
+    this._toast(`已打开 ${name}${sourceFormat !== "markdown" ? `（已从 ${formatLabel(sourceFormat)} 转换）` : ""}`, 2500);
   }
 
   /** 保存当前 */
@@ -1129,6 +1919,16 @@ class App {
     if (this.editor.editing) this.editor.toggleSourceMode();
     const tab = this.tabs.find((t) => t.id === this.activeTabId);
     if (!tab) return;
+    // Web 版：浏览器不能写本地磁盘，改为下载 .md 文件
+    if (!api.env.isTauri) {
+      downloadBlob(textBlob(tab.content), tab.name);
+      tab.dirty = false;
+      document.getElementById("current-file-name").textContent = tab.name;
+      this._renderTabs();
+      this._persistSession();
+      this._toast(`已下载 ${tab.name}`);
+      return;
+    }
     if (tab.path) {
       try {
         await api.writeFile(tab.path, tab.content);
@@ -1136,6 +1936,7 @@ class App {
         document.getElementById("current-file-name").textContent = tab.name;
         if (api.env.isTauri) api.setWindowTitle(`${tab.name} - MD 编辑器`);
         this._renderTabs();
+        this._persistSession();
       } catch (e) {
         alert("保存失败: " + e);
       }
@@ -1151,23 +1952,16 @@ class App {
         document.getElementById("current-file-name").textContent = tab.name;
         if (api.env.isTauri) api.setWindowTitle(`${tab.name} - MD 编辑器`);
         this._renderTabs();
+        this._persistSession();
       } catch (e) {
         alert("保存失败: " + e);
       }
     }
   }
 
-  /** 导出：弹出选择 HTML / PDF */
-  async exportCurrent() {
-    const tab = this.tabs.find((t) => t.id === this.activeTabId);
-    if (!tab) return;
-    // 弹出格式选择菜单
-    const choice = prompt("导出格式，输入数字：\n1 = HTML\n2 = PDF（打印）\n3 = Word（.docx）\n4 = Epub 电子书", "1");
-    const fmt = (choice || "").trim();
-    if (fmt === "1") await this._exportHtml(tab);
-    else if (fmt === "2") await this._exportPdf(tab);
-    else if (fmt === "3") await this._exportDocx(tab);
-    else if (fmt === "4") await this._exportEpub(tab);
+  /** 导出当前文档：统一进入格式转换中心 */
+  exportCurrent() {
+    this.openConvertPanel(true);
   }
 
   /** 渲染完整 HTML（含 katex/mermaid）用于导出 */
@@ -1186,8 +1980,9 @@ class App {
     await postRender(tmp);
     const inner = tmp.innerHTML;
     tmp.remove();
-    const style = `body{max-width:820px;margin:auto;font-family:-apple-system,Segoe UI,'Microsoft YaHei',sans-serif;line-height:1.7;padding:32px;color:#303133}pre{background:#f6f8fa;padding:14px;border-radius:6px;overflow:auto}code{font-family:Consolas,monospace;font-size:.88em;background:#f6f8fa;padding:2px 5px;border-radius:3px}pre code{background:none;padding:0}table{border-collapse:collapse;width:100%}th,td{border:1px solid #ddd;padding:6px 13px}th{background:#f6f8fa}blockquote{border-left:4px solid #dfe2e5;padding:4px 16px;color:#666;margin-left:0}img{max-width:100%}a{color:#4183c4}`;
-    return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><title>${tab.name}</title><style>${style}</style></head><body>${inner}</body></html>`;
+    const style = `body{max-width:820px;margin:auto;font-family:-apple-system,Segoe UI,'Microsoft YaHei',sans-serif;line-height:1.7;padding:32px;color:#303133}pre{background:#f6f8fa;padding:14px;border-radius:6px;overflow:auto}code{font-family:Consolas,monospace;font-size:.88em;background:#f6f8fa;padding:2px 5px;border-radius:3px}pre code{background:none;padding:0}table{border-collapse:collapse;width:100%}th,td{border:1px solid #ddd;padding:6px 13px}th{background:#f6f8fa}blockquote{border-left:4px solid #dfe2e5;padding:4px 16px;color:#666;margin-left:0}img{max-width:100%}a{color:#4183c4}@page{size:A4;margin:18mm 16mm}@media print{body{padding:0;max-width:none;font-size:12pt}h1,h2,h3,h4{page-break-after:avoid}pre,table,blockquote{page-break-inside:avoid}img{max-width:100%;page-break-inside:avoid}a{text-decoration:none;color:inherit}}`;
+    const title = escapeHtml(tab.name || "文档");
+    return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><title>${title}</title><style>${style}</style></head><body>${inner}</body></html>`;
   }
 
   async _exportHtml(tab) {
@@ -1236,7 +2031,7 @@ class App {
     const JSZip = (await import("jszip")).default;
     const inner = await this._renderExportHtml(tab);
     const body = inner.match(/<body>([\s\S]*)<\/body>/)?.[1] || inner;
-    const title = tab.name.replace(/\.(md|markdown|txt)$/, "");
+    const title = escapeHtml(tab.name.replace(/\.(md|markdown|txt)$/, ""));
     const zip = new JSZip();
     // mimetype（必须无压缩）
     zip.file("mimetype", "application/epub+zip", { compression: "STORE" });
@@ -1269,14 +2064,8 @@ class App {
     zip.file("OEBPS/ch1.xhtml", `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml"><head><title>${title}</title></head><body>${body}</body></html>`);
-    const blob = await zip.generateAsync({ type: "blob", mimeType: "application/epub+zip" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = title + ".epub";
-    a.click();
-    URL.revokeObjectURL(url);
-    this._toast("已导出 Epub");
+    // 返回 Blob，由转换中心统一展示结果并下载
+    return await zip.generateAsync({ type: "blob", mimeType: "application/epub+zip" });
   }
 
   /** 主题切换 */
@@ -1284,8 +2073,9 @@ class App {
     this.theme = this.theme === "light" ? "dark" : "light";
     const light = document.getElementById("theme-light");
     const dark = document.getElementById("theme-dark");
-    light.disabled = this.theme === "dark";
-    dark.disabled = this.theme !== "dark";
+    // 构建版中 light.css 会合并进主样式、其 link 元素不存在，需容错
+    if (light) light.disabled = this.theme === "dark";
+    if (dark) dark.disabled = this.theme !== "dark";
     document.documentElement.setAttribute("data-theme", this.theme);
     localStorage.setItem("md-theme", this.theme);
     // 重新渲染 mermaid 以适配主题
@@ -1293,6 +2083,7 @@ class App {
     if (this.editor) {
       this.editor._render();
     }
+    this._syncButtonStates();
   }
 
   /** 侧边栏 */
@@ -1300,6 +2091,7 @@ class App {
     this.sidebarCollapsed = !this.sidebarCollapsed;
     document.getElementById("sidebar").classList.toggle("collapsed", this.sidebarCollapsed);
     localStorage.setItem("md-sidebar", this.sidebarCollapsed ? "closed" : "open");
+    this._syncButtonStates();
   }
 
   /** 大纲 */
@@ -1307,6 +2099,7 @@ class App {
     this.outlineCollapsed = !this.outlineCollapsed;
     document.getElementById("outline").classList.toggle("collapsed", this.outlineCollapsed);
     localStorage.setItem("md-outline", this.outlineCollapsed ? "closed" : "open");
+    this._syncButtonStates();
   }
 
   /** 大纲渲染 */
@@ -1359,10 +2152,48 @@ class App {
     const wordCount = content.trim() ? content.trim().split(/\s+/).length : 0;
     document.getElementById("status-info").textContent = tab ? `${tab.name}${tab.dirty ? " · 未保存" : " · 已保存"}` : "就绪";
     document.getElementById("status-stats").textContent = `${charCount} 字 · ${wordCount} 词`;
+    document.getElementById("status-format").textContent = this.editor?.editing ? "Markdown 源码" : "Markdown 渲染";
+    this._updateCursor();
+  }
+
+  /** 更新光标行列（仅源码模式可精确定位） */
+  _updateCursor() {
+    const el = document.getElementById("status-cursor");
+    if (!el) return;
+    if (!this.editor?.editing) {
+      el.textContent = "—";
+      return;
+    }
+    const sel = window.getSelection();
+    const root = this.editorEl;
+    if (!sel || !sel.rangeCount || !root.contains(sel.anchorNode)) return;
+    const range = sel.getRangeAt(0);
+    const pre = range.cloneRange();
+    pre.selectNodeContents(root);
+    pre.setEnd(range.endContainer, range.endOffset);
+    const lines = pre.toString().split("\n");
+    el.textContent = `Ln ${lines.length}, Col ${lines[lines.length - 1].length + 1}`;
   }
 
   /** 全局快捷键 */
   _onGlobalKey(e) {
+    // Esc 关闭任意打开的弹窗/面板
+    if (e.key === "Escape") {
+      const findPanel = document.getElementById("find-panel");
+      if (findPanel && !findPanel.classList.contains("hidden")) {
+        this.closeFindPanel();
+        e.preventDefault();
+        return;
+      }
+      for (const id of ["convert-modal", "publish-modal", "css-modal", "graph-modal", "search-panel", "git-panel", "ctx-menu"]) {
+        const el = document.getElementById(id);
+        if (el && !el.classList.contains("hidden")) {
+          el.classList.add("hidden");
+          e.preventDefault();
+          return;
+        }
+      }
+    }
     if (e.ctrlKey || e.metaKey) {
       // 格式快捷键（需编辑区有焦点）
       const edFocused = document.getElementById("editor").contains(document.activeElement) || document.activeElement.id === "editor";
@@ -1402,16 +2233,21 @@ class App {
           }
           break;
         case "f":
-          if (e.shiftKey) {
-            e.preventDefault();
-            this.toggleSearch();
-          }
+          e.preventDefault();
+          if (e.shiftKey) this.toggleSearch();
+          else this.toggleFindPanel();
           break;
         case "g":
           if (e.shiftKey) {
             e.preventDefault();
             this.toggleGitPanel();
           }
+          break;
+        case "j":
+          if (e.shiftKey) { e.preventDefault(); this.toggleTypewriter(); }
+          break;
+        case "d":
+          if (e.shiftKey) { e.preventDefault(); this.toggleFocusMode(); }
           break;
       }
     }
@@ -1498,7 +2334,12 @@ class App {
 }
 
 function escapeHtml(s) {
-  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return String(s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 // 启动

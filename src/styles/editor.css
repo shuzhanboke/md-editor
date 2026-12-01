@@ -1,3 +1,26 @@
+/* ============ 块拖拽排序手柄 ============ */
+#editor > * { position: relative; }
+
+#editor > *::before {
+  content: "⠿";
+  position: absolute;
+  left: -30px;
+  top: 0.2em;
+  width: 22px;
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: 15px;
+  opacity: 0;
+  cursor: grab;
+  transition: opacity 0.15s;
+  user-select: none;
+}
+
+#editor:hover > *::before { opacity: 0.35; }
+#editor > *::before:hover { opacity: 1; color: var(--accent-color); }
+#editor > *.drag-source { opacity: 0.4; }
+#editor > *.drag-over { box-shadow: 0 -2px 0 var(--accent-color); }
+
 /* ============ Typora 风格编辑器内容样式 ============ */
 
 #editor {

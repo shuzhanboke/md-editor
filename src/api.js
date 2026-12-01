@@ -28,9 +28,21 @@ async function cmd(name, args = {}) {
   return invoke(name, args);
 }
 
-/** 读取文件内容 */
+/** 读取文件内容（UTF-8），统一归一化为字符串 */
 export async function readFile(path) {
-  return cmd("read_file", { path });
+  const result = await cmd("read_file", { path });
+  // Tauri 命令签名返回 String；此处兼容异常包装，避免对象被当成内容写入编辑器
+  if (typeof result === "string") return result;
+  if (result && typeof result === "object") {
+    if (typeof result.content === "string") return result.content;
+    if (typeof result.data === "string") return result.data;
+  }
+  throw new Error(`read_file 返回了非文本内容（${typeof result}）：${path}`);
+}
+
+/** 读取任意文件字节（PDF/Word/HTML 转换用），返回 number[] */
+export async function readFileBytes(path) {
+  return cmd("read_file_bytes", { path });
 }
 
 /** 写入文件内容 */
@@ -57,6 +69,12 @@ export async function getDefaultDir() {
 export async function openFile() {
   if (!isTauri) return null;
   return cmd("open_file_dialog");
+}
+
+/** 全格式打开对话框（Markdown / PDF / Word / HTML） */
+export async function openAnyFile() {
+  if (!isTauri) return null;
+  return cmd("open_any_file_dialog");
 }
 
 /** 保存文件对话框 */
@@ -114,6 +132,17 @@ export function onFileDrop(callback) {
   if (!isTauri) return () => {};
   const unlisten = window.__TAURI_INTERNALS__?.invoke
     ? import("@tauri-apps/api/event").then((m) => m.listen("file-drop", (e) => callback(e.payload)))
+    : Promise.resolve(() => {});
+  let off = () => {};
+  unlisten.then((fn) => (off = fn));
+  return () => off();
+}
+
+/** 监听拖拽悬停（可拖入时高亮窗口） */
+export function onFileDropHover(callback) {
+  if (!isTauri) return () => {};
+  const unlisten = window.__TAURI_INTERNALS__?.invoke
+    ? import("@tauri-apps/api/event").then((m) => m.listen("file-drop-hover", (e) => callback(e.payload)))
     : Promise.resolve(() => {});
   let off = () => {};
   unlisten.then((fn) => (off = fn));
