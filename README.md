@@ -2,6 +2,20 @@
 
 一款本地 Markdown 编辑器，灵感来自 Typora，所见即所得。基于 Tauri 2（Rust + Web）构建，轻量高性能。现已升级为**集中式多格式转换工具**，支持 Markdown / PDF / Word / HTML 之间的互转。
 
+**在线版**：<https://md-editor.shuzhan.one> —— 同一份源码构建的 Web 静态站，打开即用，文件不上传。
+
+## 两种形态
+
+| | 桌面版（Tauri） | 在线版（Web 静态站） |
+|---|---|---|
+| 入口 | `release/md-editor.exe` | <https://md-editor.shuzhan.one> |
+| 打开文件 | 系统对话框 / 拖入 / 文件树 | 选择文件 / 拖入（浏览器沙箱） |
+| 保存 | 直接写回原路径 + 自动保存 | 下载 `.md` 文件 |
+| 文件树 / Git 面板 / 文档图谱 / 一键发布 | 支持 | 隐藏（依赖本地文件系统） |
+| 格式转换 | 支持 | 支持（全程在浏览器内完成） |
+
+构建方式：`pnpm build` 产出 Web 站（`dist/`），`pnpm tauri build --no-bundle` 产出桌面版。
+
 ## 特性
 
 - **即时渲染**：点击块进入源码编辑，移出立即渲染，Typora 式体验
