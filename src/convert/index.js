@@ -55,12 +55,13 @@ export async function fileToMarkdown(data, filename, onProgress) {
   }
 }
 
-/** 判断某个转换方向是否受支持 */
+/** 判断某个转换方向是否受支持
+ *  所有可导入格式都先归一为 Markdown，因此「能导入 → 能导出」即可组合，
+ *  只有「同格式互转」没有意义（UI 里也会禁用）。 */
+const IMPORTABLE = ["markdown", "pdf", "word", "html", "image"];
+const EXPORTABLE = ["markdown", "word", "pdf", "html", "epub"];
+
 export function canConvert(from, to) {
-  if (from === "markdown") return ["word", "pdf", "html", "epub", "markdown"].includes(to);
-  if (from === "pdf") return ["markdown", "word"].includes(to);
-  if (from === "image") return ["markdown", "word", "pdf", "html", "epub"].includes(to);
-  if (from === "word") return ["markdown"].includes(to);
-  if (from === "html") return ["markdown"].includes(to);
-  return false;
+  if (!IMPORTABLE.includes(from) || !EXPORTABLE.includes(to)) return false;
+  return true;
 }

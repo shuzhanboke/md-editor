@@ -40,6 +40,7 @@ export function isSupported(nameOrPath) {
 }
 
 export function formatLabel(fmt) {
+  if (fmt === "epub") return "EPUB"; // EPUB 只作导出目标，不在 FORMATS 里
   return FORMATS[fmt]?.label || fmt || "未知格式";
 }
 

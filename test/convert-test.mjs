@@ -46,12 +46,12 @@ try {
   await page.waitForTimeout(300);
   if (await page.locator("#convert-modal:not(.hidden)").count()) ok("转换面板打开"); else bad("转换面板打开");
 
-  // 2. 格式兼容矩阵：选择 PDF 后仅允许 Markdown / Word
+  // 2. 格式兼容矩阵：PDF 可转 Markdown / Word / HTML / EPUB，但不能转 PDF 本身
   await page.selectOption("#convert-from", "pdf");
   const enabled = await page.locator("#convert-to option:not([disabled])").evaluateAll(
     (els) => els.map((e) => e.value)
   );
-  if (enabled.includes("markdown") && enabled.includes("word") && !enabled.includes("pdf")) {
+  if (["markdown", "word", "html", "epub"].every((v) => enabled.includes(v)) && !enabled.includes("pdf")) {
     ok("PDF 目标格式约束正确");
   } else {
     bad("PDF 目标格式约束正确", JSON.stringify(enabled));

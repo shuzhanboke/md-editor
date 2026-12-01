@@ -8,7 +8,7 @@ import * as api from "./api.js";
 import {
   fileToMarkdown, markdownToDocx, detectFormat, extOf, canConvert,
   downloadBlob, textBlob, formatLabel, friendlyError, ConvertError,
-  pdfToIR, irToDocx, irToMarkdown, ocrPdf,
+  pdfToIR, irToDocx, irToMarkdown, ocrPdf, toUint8Array,
 } from "./convert/index.js";
 
 const WELCOME = `# 欢迎使用 MD 编辑器 👋
@@ -549,8 +549,8 @@ class App {
     const runBtn = document.getElementById("convert-run");
     runBtn.disabled = true;
     this._setConvertStatus(
-      from === "image"
-        ? "正在准备 OCR（首次加载约 24MB 识别资源，之后会缓存）…"
+      from === "image" || from === "pdf"
+        ? "正在转换（扫描件会自动走 OCR，首次加载约 24MB 识别资源，之后会缓存）…"
         : "正在转换，请稍候…"
     );
 
