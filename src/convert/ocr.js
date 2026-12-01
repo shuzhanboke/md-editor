@@ -1,5 +1,5 @@
 // 纯前端 OCR：Tesseract.js（中文 + 英文），图片与扫描版 PDF → Markdown
-// 语言包与 wasm 核心走 jsdelivr CDN（v7 默认），首次使用需联网下载约 20MB，之后浏览器缓存。
+// worker / wasm 核心 / 语言包全部随站点打包在 /ocr/，不依赖 CDN，离线也能用。
 import { createWorker, OEM } from "tesseract.js";
 import * as pdfjsLib from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
@@ -16,6 +16,10 @@ let workerPromise = null;
 async function getWorker(onProgress) {
   if (!workerPromise) {
     workerPromise = createWorker(LANGS, OEM.LSTM_ONLY, {
+      // 由 scripts/copy-ocr-assets.mjs 在 prebuild/predev 时写入 src/public/ocr
+      workerPath: "/ocr/worker.min.js",
+      corePath: "/ocr/core",
+      langPath: "/ocr/lang",
       logger: (m) => {
         if (m.status === "recognizing text") onProgress?.(m.progress || 0);
       },
@@ -46,7 +50,7 @@ export async function ocrImage(blob, onProgress) {
     worker = await getWorker(onProgress);
   } catch (e) {
     throw new ConvertError(
-      `OCR 引擎加载失败：${e?.message || e}。首次使用需要联网下载中文语言包（约 20MB），请检查网络后重试。`,
+      `OCR 引擎加载失败：${e?.message || e}。请刷新页面后重试（OCR 资源位于 /ocr/）。`,
       "OCR_ENGINE_FAILED"
     );
   }

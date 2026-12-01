@@ -1,5 +1,5 @@
 allowBuilds:
-  esbuild: set this to true or false
+  esbuild: true
   tesseract.js: false # 仅 opencollective 提示脚本，无需执行
 onlyBuiltDependencies:
   - esbuild

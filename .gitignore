@@ -6,6 +6,9 @@ dist/
 src-tauri/target/
 release/
 
+# OCR 运行资源（约 22MB，由 scripts/copy-ocr-assets.mjs 在 prebuild/predev 时生成）
+src/public/ocr/
+
 # Tauri 生成
 src-tauri/gen/
 

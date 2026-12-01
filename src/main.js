@@ -550,7 +550,7 @@ class App {
     runBtn.disabled = true;
     this._setConvertStatus(
       from === "image"
-        ? "正在准备 OCR（首次使用需下载约 20MB 中文语言包，之后会缓存）…"
+        ? "正在准备 OCR（首次加载约 24MB 识别资源，之后会缓存）…"
         : "正在转换，请稍候…"
     );
 
@@ -567,12 +567,14 @@ class App {
 
       // 输入预处理：PDF→Word 走 IR 直连以保留表格/列表结构，其余统一先转 Markdown
       if (from === "pdf" && to === "word" && !st.useCurrent) {
+        // pdfjs 会 detach ArrayBuffer，IR 与 OCR 两条路径各用一份独立副本
+        const pdfBytes = () => new Uint8Array(toUint8Array(st.sourceData));
         try {
-          ir = await pdfToIR(st.sourceData, progress);
+          ir = await pdfToIR(pdfBytes(), progress);
         } catch (e) {
           if (e?.code !== "NO_TEXT_LAYER") throw e;
           // 扫描件没有文本层，回退到 OCR 再生成 Word
-          md = await ocrPdf(st.sourceData, progress);
+          md = await ocrPdf(pdfBytes(), progress);
         }
       } else if (st.useCurrent) {
         if (this.editor.editingBlock) this.editor.commitBlockEdit();

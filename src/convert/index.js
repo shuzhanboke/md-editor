@@ -31,13 +31,14 @@ export async function fileToMarkdown(data, filename, onProgress) {
     case "markdown":
       return new TextDecoder("utf-8").decode(u8);
     case "pdf":
-      // 有文本层走坐标解析；扫描件（无文本层）自动回退到 OCR
+      // 有文本层走坐标解析；扫描件（无文本层）自动回退到 OCR。
+      // pdfjs 会 detach 传入的 ArrayBuffer，因此两条路径各传一份独立副本。
       try {
-        return await pdfToMarkdown(u8, onProgress);
+        return await pdfToMarkdown(new Uint8Array(u8), onProgress);
       } catch (e) {
         if (e?.code !== "NO_TEXT_LAYER") throw e;
         onProgress?.(0);
-        return await ocrPdf(u8, onProgress);
+        return await ocrPdf(new Uint8Array(u8), onProgress);
       }
     case "word":
       return docxToMarkdown(u8);
