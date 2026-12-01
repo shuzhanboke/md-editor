@@ -62,7 +62,7 @@ export async function pdfToIR(data, onProgress) {
 
   if (totalChars === 0) {
     throw new ConvertError(
-      "该 PDF 没有可提取的文本层（可能是扫描件或纯图片），当前版本不支持 OCR，无法转换。",
+      "该 PDF 没有可提取的文本层（可能是扫描件或纯图片），需要走 OCR 识别。",
       "NO_TEXT_LAYER"
     );
   }

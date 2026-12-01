@@ -27,7 +27,7 @@
 - **文件树侧边栏**：浏览本地目录，点击打开
 - **目录大纲**：h1-h6 自动生成，点击跳转
 - **主题**：浅色 / 暗色一键切换（Ctrl+Shift+T）
-- **文件拖拽**：拖入 Markdown / PDF / Word / HTML 文件自动识别并打开（非 Markdown 自动转换）
+- **文件拖拽**：拖入 Markdown / PDF / Word / HTML / 图片文件自动识别并打开（非 Markdown 自动转换）
 - **自动保存**：编辑后防抖自动保存
 - **格式转换中心**：统一的转换入口，支持 Word / PDF / HTML / EPUB 四种目标格式与清晰的失败提示
 - **Typora 式编辑**：文档内查找替换（Ctrl+F）、打字机模式（Ctrl+Shift+J）、聚焦模式（Ctrl+Shift+D）、块拖拽排序
@@ -43,18 +43,20 @@
 | **PDF (.pdf)** | ✅ | ✅ | — | — | — |
 | **Word (.docx)** | ✅ | — | — | — | — |
 | **HTML** | ✅ | — | — | — | — |
+| **图片 (PNG/JPG/WebP…)** | ✅（OCR） | ✅ | ✅ | ✅ | ✅ |
 
 > 设计原则：所有"导入"方向先统一为 Markdown，由编辑器接管后续编辑与导出；转换中心仅提供有实际意义的方向。
 
 ### 各方向的处理方式
 
-1. **PDF → Markdown**：使用 `pdfjs-dist` 提取文本层以及每个文本片段的坐标、字号与字体名；按基线 y 聚类成行、按 x 排序合并文本；以正文字号中位数为基准推断标题层级（≥2.0× → H1，≥1.6× → H2，≥1.38× → H3），识别列表、引用、等宽代码块，并以列间距启发式识别表格；最终输出 GFM Markdown。
-2. **PDF → Word**：复用同一份中间表示（IR）**直接生成 .docx**，不经过 Markdown 中转，保留标题层级、列表、表格与代码块样式，还原度高于"PDF→MD→Word"。
-3. **Markdown → Word**：复用编辑器的 marked + KaTeX + Mermaid 渲染管线得到 HTML，再映射为 docx 段落。标题映射为 Word 标题样式，列表映射为项目符号/编号，表格保留表头底纹，代码块使用等宽字体与灰底。
-4. **Markdown → PDF**：生成带 `@page A4` 与打印样式的完整 HTML，交给系统打印对话框输出；在对话框中选择"另存为 PDF"。
-5. **Word → Markdown**：`mammoth` 提取 .docx 的语义结构（标题/列表/表格/图片），`turndown` 转换为 GFM Markdown。
-6. **HTML ↔ Markdown**：`turndown` 负责 HTML→Markdown，`marked` 负责 Markdown→HTML。
-7. **Markdown → EPUB**：生成标准 EPUB 2.0 结构（mimetype / container.xml / OPF / NCX / XHTML），用 `jszip` 打包。
+1. **PDF → Markdown**：使用 `pdfjs-dist` 提取文本层以及每个文本片段的坐标、字号与字体名；按基线 y 聚类成行、按 x 排序合并文本；以正文字号中位数为基准推断标题层级（≥2.0× → H1，≥1.6× → H2，≥1.38× → H3），识别列表、引用、等宽代码块，并以列间距启发式识别表格；最终输出 GFM Markdown。**没有文本层时自动回退到 OCR**。
+2. **PDF → Word**：复用同一份中间表示（IR）**直接生成 .docx**，不经过 Markdown 中转，保留标题层级、列表、表格与代码块样式，还原度高于"PDF→MD→Word"。扫描件同样自动回退 OCR。
+3. **图片/PDF → OCR**：`tesseract.js` 在浏览器/WebView 内识别中文+英文（chi_sim+eng），识别结果直接作为 Markdown。图片直接识别；扫描版 PDF 逐页渲染为画布再识别，最多 30 页。首次使用需从 jsdelivr 下载中文语言包（约 20MB），之后由浏览器缓存；Worker 单例复用，连续识别不会重复下载。
+4. **Markdown → Word**：复用编辑器的 marked + KaTeX + Mermaid 渲染管线得到 HTML，再映射为 docx 段落。标题映射为 Word 标题样式，列表映射为项目符号/编号，表格保留表头底纹，代码块使用等宽字体与灰底。
+5. **Markdown → PDF**：生成带 `@page A4` 与打印样式的完整 HTML，交给系统打印对话框输出；在对话框中选择"另存为 PDF"。
+6. **Word → Markdown**：`mammoth` 提取 .docx 的语义结构（标题/列表/表格/图片），`turndown` 转换为 GFM Markdown。
+7. **HTML ↔ Markdown**：`turndown` 负责 HTML→Markdown，`marked` 负责 Markdown→HTML。
+8. **Markdown → EPUB**：生成标准 EPUB 2.0 结构（mimetype / container.xml / OPF / NCX / XHTML），用 `jszip` 打包。
 
 ### 依赖选择
 
@@ -65,12 +67,14 @@
 | `mammoth` | .docx → HTML | 基于语义结构而非原始 XML，能过滤大量 Word 私有样式杂质 |
 | `turndown` | HTML → Markdown | 可配置，支持 GFM 表格与删除线扩展 |
 | `jszip` | EPUB 导出 | 既有依赖，维持原有能力 |
+| `tesseract.js` | 图片 / 扫描件 OCR | WASM 引擎在浏览器内运行，文件不上传；中文语言包按需加载 |
 
 > 未采用 pandoc / Python 等外部工具：本机无 pandoc，且外部依赖会破坏"单文件、免安装"的交付方式。
 
 ### 限制条件
 
-- **PDF 必须有文本层**：扫描件、纯图片 PDF 无法在纯前端还原，当前版本不支持 OCR，会明确报错。
+- **PDF 文本层**：有文本层优先用坐标解析（还原度更高）；扫描件/纯图片 PDF 自动回退 OCR，最多 30 页，超页会明确提示拆分。
+- **OCR 依赖网络与缓存**：中文+英文语言包约 20MB，首次从 jsdelivr 下载，之后走浏览器缓存；识别速度取决于设备，单页约数秒。识别结果是纯文本，不还原原版式、表格结构或手写体。
 - **加密 PDF 不支持**：需要密码的文档会提示"已加密或需要密码"。
 - **PDF 结构还原是启发式的**：PDF 本质是固定布局的打印指令，标题/列表/表格基于字号与坐标推断；无框线表格、合并单元格、多栏排版可能还原不佳。转换目标是"可编辑的结构"，不是像素级复刻。
 - **Word 格式限制**：仅支持 `.docx`，旧版二进制 `.doc` 不支持；页眉页脚、批注、修订记录、域代码、VBA 宏、复杂合并单元格不保证还原。

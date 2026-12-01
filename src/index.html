@@ -243,7 +243,7 @@
             <div class="convert-drop-text">点击选择文件，或将文件拖到此处自动打开</div>
             <div class="convert-drop-hint">支持 Markdown / PDF / Word(.docx) / HTML · 扫描件 PDF 需文本层</div>
             <button id="convert-usecurrent" class="modal-btn convert-usecurrent">使用当前文档</button>
-            <input type="file" id="convert-file" accept=".md,.markdown,.txt,.pdf,.docx,.html,.htm" hidden />
+            <input type="file" id="convert-file" accept=".md,.markdown,.txt,.pdf,.docx,.html,.htm,.png,.jpg,.jpeg,.webp,.bmp,.gif,.tif,.tiff" hidden />
           </div>
 
           <div class="convert-row">
@@ -257,6 +257,7 @@
               <option value="pdf">PDF</option>
               <option value="word">Word (.docx)</option>
               <option value="html">HTML</option>
+              <option value="image">图片（OCR）</option>
             </select>
             <span class="convert-arrow">→</span>
             <label class="convert-label" for="convert-to">目标格式</label>

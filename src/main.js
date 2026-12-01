@@ -8,7 +8,7 @@ import * as api from "./api.js";
 import {
   fileToMarkdown, markdownToDocx, detectFormat, extOf, canConvert,
   downloadBlob, textBlob, formatLabel, friendlyError, ConvertError,
-  pdfToIR, irToDocx, irToMarkdown,
+  pdfToIR, irToDocx, irToMarkdown, ocrPdf,
 } from "./convert/index.js";
 
 const WELCOME = `# 欢迎使用 MD 编辑器 👋
@@ -487,7 +487,7 @@ class App {
   async _setConvertSource(file) {
     const fmt = detectFormat(file.name);
     if (!fmt) {
-      this._setConvertStatus(`不支持的文件格式「.${extOf(file.name)}」。可转换：Markdown / PDF / Word(.docx) / HTML。`, "error");
+      this._setConvertStatus(`不支持的文件格式「.${extOf(file.name)}」。可转换：Markdown / PDF（含扫描件）/ Word(.docx) / HTML / 图片(OCR)。`, "error");
       return;
     }
     try {
@@ -548,11 +548,17 @@ class App {
 
     const runBtn = document.getElementById("convert-run");
     runBtn.disabled = true;
-    this._setConvertStatus("正在转换，请稍候…");
+    this._setConvertStatus(
+      from === "image"
+        ? "正在准备 OCR（首次使用需下载约 20MB 中文语言包，之后会缓存）…"
+        : "正在转换，请稍候…"
+    );
 
     try {
       const base = (st.sourceName || "文档").replace(/\.[^.]+$/, "");
-      const progress = (p) => this._setConvertStatus(`解析中… ${Math.round(p * 100)}%`);
+      const progress = (p) => this._setConvertStatus(
+        `${from === "image" ? "OCR 识别中" : "解析中"}… ${Math.round(p * 100)}%`
+      );
       let md = "";
       let blob = null;
       let name = base + ".md";
@@ -561,7 +567,13 @@ class App {
 
       // 输入预处理：PDF→Word 走 IR 直连以保留表格/列表结构，其余统一先转 Markdown
       if (from === "pdf" && to === "word" && !st.useCurrent) {
-        ir = await pdfToIR(st.sourceData, progress);
+        try {
+          ir = await pdfToIR(st.sourceData, progress);
+        } catch (e) {
+          if (e?.code !== "NO_TEXT_LAYER") throw e;
+          // 扫描件没有文本层，回退到 OCR 再生成 Word
+          md = await ocrPdf(st.sourceData, progress);
+        }
       } else if (st.useCurrent) {
         if (this.editor.editingBlock) this.editor.commitBlockEdit();
         md = this.editor.getContent();

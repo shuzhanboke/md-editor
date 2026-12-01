@@ -90,8 +90,8 @@ try {
   await page.click("#convert-close");
   await page.click("#btn-convert");
   await page.setInputFiles("#convert-file", {
-    name: "image.png",
-    mimeType: "image/png",
+    name: "unknown.xyz",
+    mimeType: "application/octet-stream",
     buffer: Buffer.from([137, 80, 78, 71]),
   });
   await page.waitForTimeout(300);
@@ -103,6 +103,8 @@ try {
   await page.click("#btn-convert");
   const resultHidden = await page.locator("#convert-result").evaluate((el) => getComputedStyle(el).display === "none");
   if (resultHidden) ok("转换结果区默认隐藏"); else bad("转换结果区默认隐藏");
+  // 重置为当前文档（markdown），避免上一步的源格式残留影响同源断言
+  await page.click("#convert-usecurrent");
   const currentFrom = await page.locator("#convert-from").inputValue();
   const sameDisabled = await page.locator(`#convert-to option[value="${currentFrom}"]`).isDisabled();
   if (sameDisabled) ok("同源同目标已禁用"); else bad("同源同目标已禁用", currentFrom);

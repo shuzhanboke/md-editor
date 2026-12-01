@@ -5,6 +5,7 @@ import { detectFormat, extOf, isSupported, ConvertError, toUint8Array } from "./
 import { pdfToMarkdown } from "./pdf.js";
 import { docxToMarkdown, markdownToDocx, irToDocx } from "./word.js";
 import { htmlToMarkdown } from "./html.js";
+import { ocrImage, ocrPdf } from "./ocr.js";
 
 export {
   detectFormat, extOf, isSupported, ConvertError, formatLabel, targetExt,
@@ -13,6 +14,7 @@ export {
 export { pdfToMarkdown, pdfToIR, irToMarkdown } from "./pdf.js";
 export { markdownToDocx, htmlToDocx, irToDocx, docxToMarkdown } from "./word.js";
 export { htmlToMarkdown } from "./html.js";
+export { ocrImage, ocrPdf } from "./ocr.js";
 
 /** 任意支持的文件字节 → Markdown 文本 */
 export async function fileToMarkdown(data, filename, onProgress) {
@@ -20,7 +22,7 @@ export async function fileToMarkdown(data, filename, onProgress) {
   if (!fmt) {
     const ext = extOf(filename);
     throw new ConvertError(
-      `暂不支持的文件格式${ext ? `「.${ext}」` : ""}。可导入：Markdown、PDF、Word(.docx)、HTML。`,
+      `暂不支持的文件格式${ext ? `「.${ext}」` : ""}。可导入：Markdown、PDF（含扫描件 OCR）、Word(.docx)、HTML、图片(OCR)。`,
       "UNSUPPORTED_FORMAT"
     );
   }
@@ -29,11 +31,24 @@ export async function fileToMarkdown(data, filename, onProgress) {
     case "markdown":
       return new TextDecoder("utf-8").decode(u8);
     case "pdf":
-      return pdfToMarkdown(u8, onProgress);
+      // 有文本层走坐标解析；扫描件（无文本层）自动回退到 OCR
+      try {
+        return await pdfToMarkdown(u8, onProgress);
+      } catch (e) {
+        if (e?.code !== "NO_TEXT_LAYER") throw e;
+        onProgress?.(0);
+        return await ocrPdf(u8, onProgress);
+      }
     case "word":
       return docxToMarkdown(u8);
     case "html":
       return htmlToMarkdown(new TextDecoder("utf-8").decode(u8));
+    case "image": {
+      const ext = extOf(filename);
+      const mime = { jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", bmp: "image/bmp", gif: "image/gif", tif: "image/tiff", tiff: "image/tiff" }[ext] || "image/png";
+      onProgress?.(0);
+      return await ocrImage(new Blob([u8], { type: mime }), onProgress);
+    }
     default:
       throw new ConvertError(`尚未实现该格式的导入：${fmt}`, "UNSUPPORTED_FORMAT");
   }
@@ -43,6 +58,7 @@ export async function fileToMarkdown(data, filename, onProgress) {
 export function canConvert(from, to) {
   if (from === "markdown") return ["word", "pdf", "html", "epub", "markdown"].includes(to);
   if (from === "pdf") return ["markdown", "word"].includes(to);
+  if (from === "image") return ["markdown", "word", "pdf", "html", "epub"].includes(to);
   if (from === "word") return ["markdown"].includes(to);
   if (from === "html") return ["markdown"].includes(to);
   return false;

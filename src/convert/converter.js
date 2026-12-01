@@ -6,6 +6,7 @@ export const FORMATS = {
   pdf: { label: "PDF", exts: ["pdf"], mime: "application/pdf" },
   word: { label: "Word", exts: ["docx", "doc"], mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
   html: { label: "HTML", exts: ["html", "htm"], mime: "text/html" },
+  image: { label: "图片", exts: ["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff"], mime: "image/png" },
 };
 
 /** 带明确原因的转换异常 */

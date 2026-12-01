@@ -20,6 +20,7 @@
     "marked-footnote": "^1.4.0",
     "mermaid": "^11.4.1",
     "pdfjs-dist": "^4.10.38",
+    "tesseract.js": "^7.0.0",
     "turndown": "^7.2.5"
   },
   "devDependencies": {
