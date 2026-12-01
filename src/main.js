@@ -1567,6 +1567,8 @@ class App {
     localStorage.setItem("md-session-seen", "1");
     const snap = {
       activeTabId: this.activeTabId,
+      // 区分「用户主动关光标签」与「没有会话」，否则下次启动又会冒出未命名.md
+      empty: this.tabs.length === 0,
       tabs: this.tabs
         .filter((t) => !(t.name === "欢迎.md" && !t.path && !t.dirty))
         .map((t) => ({ id: t.id, path: t.path, name: t.name, content: t.content, dirty: !!t.dirty })),
@@ -1584,7 +1586,21 @@ class App {
   async _restoreSession() {
     let snap;
     try { snap = JSON.parse(localStorage.getItem("md-session") || "null"); } catch { snap = null; }
-    if (!snap || !Array.isArray(snap.tabs) || !snap.tabs.length) return false;
+    if (!snap || !Array.isArray(snap.tabs)) return false;
+    if (!snap.tabs.length) {
+      if (snap.empty !== true) return false;
+      // 上次是用户主动关光了标签：保持无文档状态，不自动造一个未命名.md
+      this.tabs = [];
+      this.activeTabId = null;
+      if (this.editor.editingBlock) this.editor.commitBlockEdit();
+      if (this.editor.editing) this.editor.toggleSourceMode();
+      this.editor.setContent("");
+      document.getElementById("current-file-name").textContent = "无文档";
+      if (api.env.isTauri) api.setWindowTitle("MD 编辑器");
+      this._renderTabs();
+      this._updateStatus();
+      return true;
+    }
 
     const tabs = [];
     for (const t of snap.tabs) {
@@ -1836,12 +1852,21 @@ class App {
     }
     this.tabs.splice(idx, 1);
     if (this.tabs.length === 0) {
-      this.newTab("", "未命名.md");
+      // 允许真正关掉最后一个标签。以前这里会自动 newTab("未命名.md")，
+      // 导致空白未命名文档永远关不掉。
+      this.activeTabId = null;
+      if (this.editor.editingBlock) this.editor.commitBlockEdit();
+      if (this.editor.editing) this.editor.toggleSourceMode();
+      this.editor.setContent("");
+      document.getElementById("current-file-name").textContent = "无文档";
+      if (api.env.isTauri) api.setWindowTitle("MD 编辑器");
+      this._toast("已关闭最后一个文档，点击 + 新建或打开文件");
     } else if (this.activeTabId === id) {
       const next = this.tabs[Math.min(idx, this.tabs.length - 1)];
       this._activateTab(next.id);
     }
     this._renderTabs();
+    this._updateStatus();
     this._persistSession();
   }
 

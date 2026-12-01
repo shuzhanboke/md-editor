@@ -141,6 +141,7 @@ node test/convert-test.mjs   # 转换中心与界面端到端验证（17 项）
 node test/typora-features.mjs  # 查找替换 / 三模式 / 块拖拽（11 项）
 node test/session-restore.mjs  # 会话恢复（11 项）
 node test/startup-files.mjs    # 拖到 exe 图标启动（模拟 Tauri 启动参数，6 项）
+node test/close-last-tab.mjs   # 最后一个标签可关闭，不会自动生成未命名.md（8 项）
 node test/ocr-test.mjs       # 图片与扫描件 OCR（9 项，首次跑需加载语言包）
 ```
 

@@ -67,7 +67,7 @@ try {
   if (name.includes("a.md")) ok("切换标签后刷新，恢复为最后激活的标签");
   else bad("切换标签后刷新，恢复为最后激活的标签", name);
 
-  // 5. 关闭全部标签后刷新 → 空白文档（而非欢迎页）
+  // 5. 关闭全部标签后刷新 → 保持无文档（不再回欢迎页，也不再自动造未命名.md）
   await page.evaluate(() => {
     for (const t of [...window.__app.tabs]) window.__app.closeTab(t.id);
   });
@@ -76,14 +76,19 @@ try {
   await page.waitForTimeout(600);
   const dom2 = await page.locator("#editor").textContent();
   name = await page.locator("#current-file-name").textContent();
-  if (!dom2.includes("欢迎使用") && !name.includes("欢迎")) ok("关闭全部标签后启动为空白文档，不再回欢迎页");
-  else bad("关闭全部标签后启动为空白文档，不再回欢迎页", `name=${name} dom=${dom2.slice(0, 30)}`);
+  const count2 = await page.evaluate(() => window.__app.tabs.length);
+  if (!dom2.includes("欢迎使用") && !name.includes("欢迎") && count2 === 0)
+    ok("关闭全部标签后保持无文档，不再回欢迎页");
+  else bad("关闭全部标签后保持无文档，不再回欢迎页", `count=${count2} name=${name} dom=${dom2.slice(0, 30)}`);
 
   // 6. 损坏的会话数据不导致崩溃
-  await page.evaluate(() => localStorage.setItem("md-session", "{not json"));
-  await page.goto(URL, { waitUntil: "networkidle" });
-  await page.waitForTimeout(600);
-  const count = await page.evaluate(() => window.__app.tabs.length);
+  // 用新页面注入损坏数据：旧页面的 beforeunload 会正常写回干净会话
+  const page2 = await context.newPage();
+  await page2.addInitScript(() => localStorage.setItem("md-session", "{not json"));
+  await page2.goto(URL, { waitUntil: "networkidle" });
+  await page2.waitForTimeout(600);
+  const count = await page2.evaluate(() => window.__app.tabs.length);
+  await page2.close();
   if (count >= 1) ok("损坏的会话数据被忽略且应用可用");
   else bad("损坏的会话数据被忽略且应用可用", `tabs=${count}`);
 
