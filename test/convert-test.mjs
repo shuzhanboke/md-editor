@@ -121,12 +121,17 @@ try {
   const escClosed = await page.locator("#convert-modal").evaluate((el) => el.classList.contains("hidden"));
   if (escClosed) ok("ESC 关闭弹窗"); else bad("ESC 关闭弹窗");
 
-  // 9. 发布面板替代数字 prompt
-  await page.click("#btn-publish");
-  await page.waitForTimeout(150);
-  const pubCount = await page.locator("#publish-modal:not(.hidden) .publish-item").count();
-  if (pubCount >= 4) ok(`发布平台列表渲染 (${pubCount} 项)`); else bad("发布平台列表渲染", String(pubCount));
-  await page.keyboard.press("Escape");
+  // 9. 发布面板替代数字 prompt（Web 版隐藏该入口，此时只校验隐藏行为）
+  const publishVisible = await page.locator("#btn-publish").isVisible();
+  if (!publishVisible) {
+    ok("Web 版隐藏发布入口（依赖本地目录）");
+  } else {
+    await page.click("#btn-publish");
+    await page.waitForTimeout(150);
+    const pubCount = await page.locator("#publish-modal:not(.hidden) .publish-item").count();
+    if (pubCount >= 4) ok(`发布平台列表渲染 (${pubCount} 项)`); else bad("发布平台列表渲染", String(pubCount));
+    await page.keyboard.press("Escape");
+  }
 
   // 10. 窄窗口标题栏无重叠 + 状态栏反馈
   await page.setViewportSize({ width: 820, height: 700 });

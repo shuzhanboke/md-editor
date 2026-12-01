@@ -1893,12 +1893,13 @@ class App {
       this._toast(`文件内容读取异常（${typeof content}），请重试`, 5000);
       return;
     }
-    const dir = path.replace(/[\\/][^\\/]+$/, "");
+    // Web 版没有本地路径（path 为 null），不能据此推导目录
+    const dir = path ? path.replace(/[\\/][^\\/]+$/, "") : "";
     if (dir) {
       this.currentDir = dir;
       localStorage.setItem("md-lastdir", dir);
     }
-    const existing = this.tabs.find((t) => t.path === path);
+    const existing = path ? this.tabs.find((t) => t.path === path) : null;
     if (existing) {
       this._activateTab(existing.id, content);
       existing.content = content;
