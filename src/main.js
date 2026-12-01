@@ -1532,16 +1532,26 @@ class App {
     }, duration);
   }
 
-  _loadInitialContent() {
+  async _loadInitialContent() {
     this._initSidebar();
     this._syncInitialUI();
-    this._restoreSession().then((restored) => {
-      if (!restored) {
-        // 仅首次启动显示欢迎页；之后即使会话为空也回空白文档，避免反复出现使用指南
-        if (localStorage.getItem("md-session-seen") === "1") this.newTab("", "未命名.md");
-        else this.newTab(WELCOME, "欢迎.md");
-      }
-    });
+
+    // Windows 把文件拖到 exe 图标上启动时，路径以命令行参数传入。
+    // 这类"带文件启动"优先于会话恢复：用户明确要打开的就是这个文件，
+    // 不能让上次的空白「未命名.md」把窗口占掉。
+    let startupFiles = [];
+    try { startupFiles = await api.getStartupFiles(); } catch { /* 旧版后端没有这个命令 */ }
+    if (startupFiles.length) {
+      await this._handleDroppedFiles(startupFiles);
+      return;
+    }
+
+    const restored = await this._restoreSession();
+    if (!restored) {
+      // 仅首次启动显示欢迎页；之后即使会话为空也回空白文档，避免反复出现使用指南
+      if (localStorage.getItem("md-session-seen") === "1") this.newTab("", "未命名.md");
+      else this.newTab(WELCOME, "欢迎.md");
+    }
   }
 
   // ============ 会话持久化：启动时恢复上次打开的文档 ============

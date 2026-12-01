@@ -5,6 +5,16 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::AppState;
 
+/// 取出启动时从命令行传入的文件路径，取走后清空，避免重复打开
+#[tauri::command]
+pub fn get_startup_files(state: State<'_, AppState>) -> Vec<String> {
+    state
+        .startup_files
+        .lock()
+        .map(|mut files| std::mem::take(&mut *files))
+        .unwrap_or_default()
+}
+
 /// 读取文件内容（UTF-8）
 #[tauri::command]
 pub fn read_file(path: String) -> Result<String, String> {

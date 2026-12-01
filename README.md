@@ -27,7 +27,7 @@
 - **文件树侧边栏**：浏览本地目录，点击打开
 - **目录大纲**：h1-h6 自动生成，点击跳转
 - **主题**：浅色 / 暗色一键切换（Ctrl+Shift+T）
-- **文件拖拽**：拖入 Markdown / PDF / Word / HTML / 图片文件自动识别并打开（非 Markdown 自动转换）
+- **文件拖拽**：拖入 Markdown / PDF / Word / HTML / 图片文件自动识别并打开（非 Markdown 自动转换）；桌面版还可以把文件**直接拖到 exe 图标上启动**，应用会自动打开该文件，不会回到上次会话
 - **自动保存**：编辑后防抖自动保存
 - **格式转换中心**：统一的转换入口，支持 Word / PDF / HTML / EPUB 四种目标格式与清晰的失败提示
 - **Typora 式编辑**：文档内查找替换（Ctrl+F）、打字机模式（Ctrl+Shift+J）、聚焦模式（Ctrl+Shift+D）、块拖拽排序
@@ -140,6 +140,7 @@ node test/layout-test.mjs    # 版面重建规则单元测试，纯 Node，无�
 node test/convert-test.mjs   # 转换中心与界面端到端验证（17 项）
 node test/typora-features.mjs  # 查找替换 / 三模式 / 块拖拽（11 项）
 node test/session-restore.mjs  # 会话恢复（11 项）
+node test/startup-files.mjs    # 拖到 exe 图标启动（模拟 Tauri 启动参数，6 项）
 node test/ocr-test.mjs       # 图片与扫描件 OCR（9 项，首次跑需加载语言包）
 ```
 

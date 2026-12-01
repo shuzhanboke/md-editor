@@ -28,6 +28,17 @@ async function cmd(name, args = {}) {
   return invoke(name, args);
 }
 
+/** 启动参数里的文件（Windows 把文件拖到 exe 图标上时传入） */
+export async function getStartupFiles() {
+  if (!isTauri) return [];
+  try {
+    const files = await cmd("get_startup_files");
+    return Array.isArray(files) ? files.filter((p) => typeof p === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 /** 读取文件内容（UTF-8），统一归一化为字符串 */
 export async function readFile(path) {
   const result = await cmd("read_file", { path });
