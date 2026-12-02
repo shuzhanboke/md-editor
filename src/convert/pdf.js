@@ -16,7 +16,7 @@ const MAX_IMAGE_SIDE = 1400; // 嵌入文档的位图最大边，避免 Word/Mar
 
 /** pdfjs 图像对象 → 缩放后的 JPEG data URI（浏览器/Tauri WebView 内执行） */
 function imageObjectToDataUrl(obj) {
-  if (!obj?.data || !obj.width || !obj.height || typeof document === "undefined") return null;
+  if ((!obj?.data && !obj?.bitmap) || !obj.width || !obj.height || typeof document === "undefined") return null;
   try {
     const w = obj.width;
     const h = obj.height;
@@ -24,23 +24,28 @@ function imageObjectToDataUrl(obj) {
     canvas.width = w;
     canvas.height = h;
     const ctx = canvas.getContext("2d");
-    const img = ctx.createImageData(w, h);
-    if (obj.kind === 2) {
-      // RGB_24BPP
+    if (obj.bitmap) {
+      // 浏览器版 pdfjs 优先用 ImageBitmap，此时 data 为 null
+      ctx.drawImage(obj.bitmap, 0, 0);
+    } else if (obj.kind === 2) {
+      // RGB_24BPP（Node / 旧版）
       const src = obj.data;
+      const img = ctx.createImageData(w, h);
       for (let i = 0, p = 0; i < src.length; i += 3, p += 4) {
         img.data[p] = src[i];
         img.data[p + 1] = src[i + 1];
         img.data[p + 2] = src[i + 2];
         img.data[p + 3] = 255;
       }
+      ctx.putImageData(img, 0, 0);
     } else if (obj.kind === 3) {
-      // RGBA_32BPP
+      // RGBA_32BPP（Node / 旧版）
+      const img = ctx.createImageData(w, h);
       img.data.set(obj.data.subarray(0, w * h * 4));
+      ctx.putImageData(img, 0, 0);
     } else {
-      return null; // 1bpp 等值图暂不处理
+      return null;
     }
-    ctx.putImageData(img, 0, 0);
 
     const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(w, h));
     if (scale < 1) {
@@ -74,7 +79,11 @@ async function extractPageImages(page, pageNo, seenNames) {
   const pageSeen = new Set();
   try {
     const ops = await page.getOperatorList();
-    const { save, restore, transform, paintImageXObject } = pdfjsLib.OPS;
+    // 浏览器版 pdfjs-dist 不保证导出 OPS 枚举，直接使用稳定的操作符编号
+    const save = 10;
+    const restore = 11;
+    const transform = 12;
+    const paintImageXObject = 85;
     let ctm = [1, 0, 0, 1, 0, 0];
     const stack = [];
     for (let i = 0; i < ops.fnArray.length; i++) {
