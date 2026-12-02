@@ -195,5 +195,13 @@ if (
   bad("OCR 表格换行单元格合并到同一行", ocrTableMd.replace(/\n/g, "⏎").slice(0, 240));
 }
 
+// 9. 图片块输出到 Markdown，保证 PDF 内嵌图片不丢失
+const imageMd = irToMarkdown([
+  { type: "paragraph", text: "图注" },
+  { type: "image", src: "data:image/png;base64,AAAA", alt: "第1页图片1", width: 100, height: 80 },
+]);
+if (imageMd.includes("![第1页图片1](data:image/png;base64,AAAA)")) ok("图片块写入 Markdown");
+else bad("图片块写入 Markdown", imageMd.trim());
+
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
 process.exit(fail ? 1 : 0);

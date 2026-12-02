@@ -107,6 +107,30 @@ async function upscaleForOCR(blob) {
   }
 }
 
+/** 渲染后的页面画布 → 缩放后的 JPEG data URI，用于把扫描页原图保留在结果里 */
+function canvasToDataUrl(canvas, maxSide = 1400) {
+  try {
+    const scale = Math.min(1, maxSide / Math.max(canvas.width, canvas.height));
+    let out = canvas;
+    if (scale < 1) {
+      out = document.createElement("canvas");
+      out.width = Math.max(1, Math.round(canvas.width * scale));
+      out.height = Math.max(1, Math.round(canvas.height * scale));
+      const ctx = out.getContext("2d");
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(canvas, 0, 0, out.width, out.height);
+    }
+    return {
+      src: out.toDataURL("image/jpeg", 0.82),
+      width: out.width,
+      height: out.height,
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** 一页/一张图 → { lines, text }（lines 已按版面规则切好列） */
 async function recognizePage(blob, onProgress) {
   let worker;
@@ -196,6 +220,7 @@ export async function ocrPdf(data, onProgress) {
   }
   const pagesLines = [];
   const pagesText = [];
+  const pagesImages = [];
   try {
     for (let i = 1; i <= pdf.numPages; i++) {
       const page = await pdf.getPage(i);
@@ -217,6 +242,7 @@ export async function ocrPdf(data, onProgress) {
       );
       pagesLines.push(lines);
       pagesText.push(text);
+      pagesImages.push(canvasToDataUrl(canvas));
       canvas.width = canvas.height = 0; // 释放内存
     }
   } finally {
@@ -233,6 +259,17 @@ export async function ocrPdf(data, onProgress) {
     } else {
       const text = tidyOCR(pagesText[i] || "");
       if (text) blocks.push({ type: "paragraph", text });
+    }
+    const img = pagesImages[i];
+    if (img?.src) {
+      blocks.push({
+        type: "image",
+        src: img.src,
+        width: img.width,
+        height: img.height,
+        alt: `第 ${i + 1} 页原图`,
+        page: i + 1,
+      });
     }
   });
   return irToMarkdown(blocks).trim();

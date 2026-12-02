@@ -44,6 +44,25 @@ function codeParagraphs(text) {
   );
 }
 
+/** data URI → { data, width, height }，供 PDF 内嵌图片直接写入 docx */
+function dataUriToImage(block) {
+  const m = String(block?.src || "").match(/^data:image\/[^;]+;base64,(.*)$/s);
+  if (!m || !m[1]) return null;
+  try {
+    const bin = atob(m[1]);
+    const data = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) data[i] = bin.charCodeAt(i);
+    const scale = Math.min(1, 500 / Math.max(1, block.width || 500));
+    return {
+      data,
+      width: Math.max(1, Math.round((block.width || 500) * scale)),
+      height: Math.max(1, Math.round((block.height || 300) * scale)),
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** 构建 .docx Blob */
 async function pack(children) {
   const doc = new Document({
@@ -219,6 +238,21 @@ export async function irToDocx(blocks) {
           border: { left: { style: BorderStyle.SINGLE, size: 12, color: "CCCCCC", space: 8 } },
         }));
         break;
+      case "image": {
+        const img = dataUriToImage(b);
+        if (img) {
+          children.push(new Paragraph({
+            children: [new ImageRun({
+              data: img.data,
+              transformation: { width: img.width, height: img.height },
+            })],
+            spacing: { after: 120 },
+          }));
+        } else {
+          children.push(textParagraph(`[图片: ${b.alt || "图片"}]`));
+        }
+        break;
+      }
       case "table": {
         const rows = b.rows.map((r, ri) => new TableRow({
           tableHeader: ri === 0,

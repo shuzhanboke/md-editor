@@ -543,6 +543,9 @@ export function irToMarkdown(blocks) {
       case "quote":
         out.push(b.text.split("\n").map((l) => "> " + l).join("\n"));
         break;
+      case "image":
+        if (b.src) out.push(`![${b.alt || "图片"}](${b.src})`);
+        break;
       case "table": {
         const rows = b.rows;
         if (!rows.length) break;

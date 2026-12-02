@@ -609,7 +609,8 @@ class App {
           runBtn.disabled = false;
           return;
         }
-        preview = preview || md;
+        // data URI 图片不塞进预览面板，否则几 MB 的 base64 会把界面卡住
+        preview = preview || md.replace(/!\[([^\]]*)\]\(data:image\/[^)]+\)/g, "![$1](内嵌图片)");
       }
 
       st.result = { blob, name, text: md };

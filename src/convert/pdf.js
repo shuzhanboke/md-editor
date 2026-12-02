@@ -12,6 +12,88 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
 export { irToMarkdown };
 
+const MAX_IMAGE_SIDE = 1400; // 嵌入文档的位图最大边，避免 Word/Markdown 体积爆炸
+
+/** pdfjs 图像对象 → 缩放后的 JPEG data URI（浏览器/Tauri WebView 内执行） */
+function imageObjectToDataUrl(obj) {
+  if (!obj?.data || !obj.width || !obj.height || typeof document === "undefined") return null;
+  try {
+    const w = obj.width;
+    const h = obj.height;
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    const img = ctx.createImageData(w, h);
+    if (obj.kind === 2) {
+      // RGB_24BPP
+      const src = obj.data;
+      for (let i = 0, p = 0; i < src.length; i += 3, p += 4) {
+        img.data[p] = src[i];
+        img.data[p + 1] = src[i + 1];
+        img.data[p + 2] = src[i + 2];
+        img.data[p + 3] = 255;
+      }
+    } else if (obj.kind === 3) {
+      // RGBA_32BPP
+      img.data.set(obj.data.subarray(0, w * h * 4));
+    } else {
+      return null; // 1bpp 等值图暂不处理
+    }
+    ctx.putImageData(img, 0, 0);
+
+    const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(w, h));
+    if (scale < 1) {
+      const small = document.createElement("canvas");
+      small.width = Math.max(1, Math.round(w * scale));
+      small.height = Math.max(1, Math.round(h * scale));
+      const sctx = small.getContext("2d");
+      sctx.imageSmoothingEnabled = true;
+      sctx.imageSmoothingQuality = "high";
+      sctx.drawImage(canvas, 0, 0, small.width, small.height);
+      return {
+        src: small.toDataURL("image/jpeg", 0.82),
+        width: small.width,
+        height: small.height,
+      };
+    }
+    return { src: canvas.toDataURL("image/jpeg", 0.82), width: w, height: h };
+  } catch {
+    return null;
+  }
+}
+
+/** 提取一页里绘制的图片对象；按出现顺序作为独立 block 追加到该页末尾 */
+async function extractPageImages(page, pageNo) {
+  const blocks = [];
+  try {
+    const ops = await page.getOperatorList();
+    for (let i = 0; i < ops.fnArray.length; i++) {
+      if (ops.fnArray[i] !== pdfjsLib.OPS.paintImageXObject) continue;
+      const name = ops.argsArray[i]?.[0];
+      if (!name) continue;
+      try {
+        const obj = await page.objs.get(name);
+        const encoded = imageObjectToDataUrl(obj);
+        if (!encoded) continue;
+        blocks.push({
+          type: "image",
+          src: encoded.src,
+          width: encoded.width,
+          height: encoded.height,
+          alt: `第 ${pageNo} 页图片 ${blocks.length + 1}`,
+          page: pageNo,
+        });
+      } catch {
+        // 单张图片失败不影响文本转换
+      }
+    }
+  } catch {
+    // 某些 PDF 不允许读取操作符列表，忽略图片即可
+  }
+  return blocks;
+}
+
 /**
  * PDF 字节 → 中间表示
  * @param {ArrayBuffer|Uint8Array|number[]} data
@@ -37,6 +119,7 @@ export async function pdfToIR(data, onProgress) {
   // 先按页收集行，等全部页读完再统一去掉跨页重复的页眉页脚，
   // 否则每页的页眉都会变成正文里的一行重复文字。
   const pagesLines = [];
+  const pagesImages = [];
   let totalChars = 0;
 
   for (let pageNo = 1; pageNo <= pdf.numPages; pageNo++) {
@@ -46,6 +129,7 @@ export async function pdfToIR(data, onProgress) {
       (it) => it && typeof it.str === "string" && it.str.trim()
     );
 
+    pagesImages.push(await extractPageImages(page, pageNo));
     if (items.length === 0) {
       pagesLines.push([]);
       onProgress?.(pageNo / pdf.numPages);
@@ -76,10 +160,13 @@ export async function pdfToIR(data, onProgress) {
 
   const cleaned = stripRunningLines(pagesLines);
   const blocks = [];
-  for (const lines of cleaned) {
-    if (!lines.length) continue;
-    blocks.push(...linesToBlocks(lines, mode(lines.map((l) => l.height)) || 10));
-  }
+  cleaned.forEach((lines, pageIndex) => {
+    if (lines.length) {
+      blocks.push(...linesToBlocks(lines, mode(lines.map((l) => l.height)) || 10));
+    }
+    // 图片按页追加在该页文字之后，保证转换结果里不再丢失视觉内容
+    for (const img of pagesImages[pageIndex] || []) blocks.push(img);
+  });
   return blocks;
 }
 
