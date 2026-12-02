@@ -29,4 +29,15 @@ for (const name of [
 
 copy(from("@tesseract.js-data/chi_sim/4.0.0_best_int/chi_sim.traineddata.gz"), to("lang/chi_sim.traineddata.gz"));
 copy(from("@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz"), to("lang/eng.traineddata.gz"));
+
+// PDF CJK 字体映射表：缺少它会导致中文/韩文被提取成乱码或错误字形
+const cmapDir = from("pdfjs-dist/cmaps");
+let cmapCount = 0;
+for (const name of fs.readdirSync(cmapDir)) {
+  if (!name.endsWith(".bcmap")) continue;
+  // CMap 要落在 public 根目录的 /pdfjs/cmaps/，不是 /ocr/ 子目录
+  copy(path.join(cmapDir, name), path.join(root, "src", "public", "pdfjs", "cmaps", name));
+  cmapCount++;
+}
+console.log(`  复制 CMap ${cmapCount} 个`);
 console.log("完成。");

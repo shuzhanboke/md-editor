@@ -63,29 +63,55 @@ function imageObjectToDataUrl(obj) {
   }
 }
 
-/** 提取一页里绘制的图片对象；按出现顺序作为独立 block 追加到该页末尾 */
-async function extractPageImages(page, pageNo) {
+/**
+ * 提取一页里真正有视觉意义的图片。
+ * 版式 PDF 常把色块、细线、图标拆成成千上万个 image 绘制指令
+ * （这份指南 154 页共有约 35000 次绘制），必须按显示尺寸过滤并全局去重，
+ * 否则转换会生成数万张无意义图片，文件体积和耗时都会失控。
+ */
+async function extractPageImages(page, pageNo, seenNames) {
   const blocks = [];
+  const pageSeen = new Set();
   try {
     const ops = await page.getOperatorList();
+    const { save, restore, transform, paintImageXObject } = pdfjsLib.OPS;
+    let ctm = [1, 0, 0, 1, 0, 0];
+    const stack = [];
     for (let i = 0; i < ops.fnArray.length; i++) {
-      if (ops.fnArray[i] !== pdfjsLib.OPS.paintImageXObject) continue;
-      const name = ops.argsArray[i]?.[0];
-      if (!name) continue;
-      try {
-        const obj = await page.objs.get(name);
-        const encoded = imageObjectToDataUrl(obj);
-        if (!encoded) continue;
-        blocks.push({
-          type: "image",
-          src: encoded.src,
-          width: encoded.width,
-          height: encoded.height,
-          alt: `第 ${pageNo} 页图片 ${blocks.length + 1}`,
-          page: pageNo,
-        });
-      } catch {
-        // 单张图片失败不影响文本转换
+      const fn = ops.fnArray[i];
+      const args = ops.argsArray[i];
+      if (fn === save) {
+        stack.push([...ctm]);
+      } else if (fn === restore) {
+        ctm = stack.pop() || [1, 0, 0, 1, 0, 0];
+      } else if (fn === transform) {
+        ctm = args;
+      } else if (fn !== paintImageXObject) {
+        continue;
+      } else {
+        const name = args?.[0];
+        const dispW = Math.abs(ctm?.[0] || 0);
+        const dispH = Math.abs(ctm?.[3] || 0);
+        // 过滤装饰性细线/色块；只保留至少 40×30pt 的位图
+        if (!name || dispW < 40 || dispH < 30 || dispW * dispH < 1500) continue;
+        if (pageSeen.has(name) || seenNames.has(name)) continue;
+        try {
+          const obj = await page.objs.get(name);
+          const encoded = imageObjectToDataUrl(obj);
+          if (!encoded) continue;
+          pageSeen.add(name);
+          seenNames.add(name);
+          blocks.push({
+            type: "image",
+            src: encoded.src,
+            width: encoded.width,
+            height: encoded.height,
+            alt: `第 ${pageNo} 页图片 ${blocks.length + 1}`,
+            page: pageNo,
+          });
+        } catch {
+          // 单张图片失败不影响文本转换
+        }
       }
     }
   } catch {
@@ -107,6 +133,9 @@ export async function pdfToIR(data, onProgress) {
       data: toUint8Array(data),
       useSystemFonts: true,
       isEvalSupported: false,
+      // CJK / 韩文字体若没有 CMap，会把「怀孕与育婴」读成「߈孕与育ႉ」这类错字
+      cMapUrl: "/pdfjs/cmaps/",
+      cMapPacked: true,
     }).promise;
   } catch (e) {
     const msg = String(e?.message || e);
@@ -120,6 +149,7 @@ export async function pdfToIR(data, onProgress) {
   // 否则每页的页眉都会变成正文里的一行重复文字。
   const pagesLines = [];
   const pagesImages = [];
+  const seenImageNames = new Set();
   let totalChars = 0;
 
   for (let pageNo = 1; pageNo <= pdf.numPages; pageNo++) {
@@ -129,7 +159,7 @@ export async function pdfToIR(data, onProgress) {
       (it) => it && typeof it.str === "string" && it.str.trim()
     );
 
-    pagesImages.push(await extractPageImages(page, pageNo));
+    pagesImages.push(await extractPageImages(page, pageNo, seenImageNames));
     if (items.length === 0) {
       pagesLines.push([]);
       onProgress?.(pageNo / pdf.numPages);

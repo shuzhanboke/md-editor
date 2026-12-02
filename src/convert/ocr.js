@@ -207,7 +207,11 @@ export async function ocrImage(blob, onProgress) {
 export async function ocrPdf(data, onProgress) {
   let pdf;
   try {
-    pdf = await pdfjsLib.getDocument({ data }).promise;
+    pdf = await pdfjsLib.getDocument({
+      data,
+      cMapUrl: "/pdfjs/cmaps/",
+      cMapPacked: true,
+    }).promise;
   } catch (e) {
     throw new ConvertError(`PDF 读取失败，无法 OCR：${e?.message || e}`, "PDF_READ_FAILED");
   }
