@@ -6,7 +6,7 @@ import { createWorker, OEM } from "tesseract.js";
 import * as pdfjsLib from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { ConvertError } from "./converter.js";
-import { linesToBlocks, irToMarkdown, mode, median, splitColumns, normalizeText, stripRunningLines } from "./layout.js";
+import { ocrLinesToBlocks, irToMarkdown, mode, median, splitColumns, normalizeText, stripRunningLines } from "./layout.js";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -154,7 +154,7 @@ function bodySizeOf(lines) {
 function linesToMarkdown(lines, fallbackText) {
   if (lines.length) {
     const bodySize = bodySizeOf(lines);
-    const md = irToMarkdown(linesToBlocks(lines, bodySize));
+    const md = irToMarkdown(ocrLinesToBlocks(lines, bodySize));
     if (md.trim()) return md.trim();
   }
   return tidyOCR(fallbackText);
@@ -229,7 +229,7 @@ export async function ocrPdf(data, onProgress) {
   cleaned.forEach((lines, i) => {
     if (lines.length) {
       const bodySize = bodySizeOf(lines);
-      blocks.push(...linesToBlocks(lines, bodySize));
+      blocks.push(...ocrLinesToBlocks(lines, bodySize));
     } else {
       const text = tidyOCR(pagesText[i] || "");
       if (text) blocks.push({ type: "paragraph", text });

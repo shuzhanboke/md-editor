@@ -303,6 +303,179 @@ export function linesToBlocks(lines, bodySize) {
   return mergeBlocks(classified, size);
 }
 
+/**
+ * OCR 专用：先按列坐标把多列表格的「换行单元格」拼回同一行，再走通用 blocks 转换。
+ * Tesseract 会把单元格内换行识别成独立行（日期/时间分行、长文本折成多行），
+ * 若直接交给 linesToBlocks，表格会在第一行后断开，后续内容变成游离段落。
+ */
+export function ocrLinesToBlocks(lines, bodySize) {
+  if (!lines.length) return [];
+  const size = bodySize || mode(lines.map((l) => l.height)) || 10;
+  const blocks = [];
+  let pending = [];
+  const flush = () => {
+    if (!pending.length) return;
+    blocks.push(...linesToBlocks(pending, size));
+    pending = [];
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const table = detectOcrTable(lines, i, size);
+    if (!table) {
+      pending.push(lines[i]);
+      continue;
+    }
+    flush();
+    blocks.push({ type: "table", rows: table.rows });
+    i = table.end - 1; // 跳过已经并入表格的行
+  }
+  flush();
+  return blocks;
+}
+
+/** OCR 词框按水平间隙聚成列，返回每列的 x 范围 */
+function clusterWordsByGap(words, bodySize) {
+  const sorted = [...(words || [])]
+    .filter((w) => w && w.bbox)
+    .sort((a, b) => a.bbox.x0 - b.bbox.x0);
+  if (!sorted.length) return [];
+  const groups = [];
+  let cur = [sorted[0]];
+  for (let i = 1; i < sorted.length; i++) {
+    const w = sorted[i];
+    const last = cur[cur.length - 1];
+    if (w.bbox.x0 - last.bbox.x1 > bodySize * 1.6) {
+      groups.push(cur);
+      cur = [w];
+    } else {
+      cur.push(w);
+    }
+  }
+  groups.push(cur);
+  return groups.map((g) => ({
+    x0: Math.min(...g.map((w) => w.bbox.x0)),
+    x1: Math.max(...g.map((w) => w.bbox.x1)),
+  }));
+}
+
+function columnBounds(groups) {
+  const bounds = [];
+  for (let i = 0; i < groups.length - 1; i++) {
+    bounds.push((groups[i].x1 + groups[i + 1].x0) / 2);
+  }
+  return bounds;
+}
+
+/** 把一行的词按表头列边界分配到各单元格；空单元格保留，避免列错位 */
+function wordsToCells(words, bounds, minX, maxX, bodySize) {
+  const cells = new Array(bounds.length + 1).fill("");
+  for (const w of words || []) {
+    if (!w?.bbox || !w.text?.trim()) continue;
+    const cx = (w.bbox.x0 + w.bbox.x1) / 2;
+    if (cx < minX - bodySize || cx > maxX + bodySize) continue;
+    let idx = bounds.findIndex((b) => cx < b);
+    if (idx < 0) idx = bounds.length;
+    cells[idx] = joinCell(cells[idx], normalizeText(w.text));
+  }
+  return cells;
+}
+
+/** 单元格内多段文字拼接：数字/字母相邻时补空格，中文之间直接连上 */
+function joinCell(a, b) {
+  a = String(a || "");
+  b = String(b || "");
+  if (!a) return b;
+  if (!b) return a;
+  if (/[0-9A-Za-z%]$/.test(a) && /^[0-9A-Za-z]/.test(b)) return `${a} ${b}`;
+  return a + b;
+}
+
+const OCR_PAGE_NO = /^第\s*\d+\s*页\s*[/／]\s*共\s*\d+\s*页$/;
+
+/** 该行是否开启表格新行；否则视为上一行单元格内的换行 */
+function isOcrTableRowStart(cells, current) {
+  const first = String(cells[0] || "").trim();
+  if (/^\d{1,4}$/.test(first) || /^(合计|总计|小计)$/.test(first)) return true;
+  const filled = cells.filter((c) => String(c || "").trim()).length;
+  if (filled >= 2 && first && current?.[0] && current[0] !== first) return true;
+  return false;
+}
+
+/**
+ * 从 start 行开始探测一张 ≥3 列的 OCR 表格。
+ * 列边界先由表头词框给出，再用与表头左对齐的数据行修正（表头文字通常居中，
+ * 仅按表头文字右边缘切列会把长单元格的尾部挤到下一列）。
+ * 后续行即使只有一个词（如「08:24」）也按 x 坐标并入对应列。
+ */
+function detectOcrTable(lines, start, bodySize) {
+  const header = lines[start];
+  if (!header?.words?.length || !header.cols || header.cols.length < 3) return null;
+  if (OCR_PAGE_NO.test(String(header.text || "").replace(/\s+/g, ""))) return null;
+
+  const headerGroups = clusterWordsByGap(header.words, bodySize);
+  if (headerGroups.length < 3) return null;
+
+  // 1. 先收集这张表的候选行：遇到页码或明显行距断层就结束
+  const candidates = [];
+  for (let j = start; j < lines.length; j++) {
+    const line = lines[j];
+    if (j > start && OCR_PAGE_NO.test(String(line.text || "").replace(/\s+/g, ""))) break;
+    if (
+      j > start &&
+      candidates.length &&
+      line.y != null &&
+      lines[j - 1].y != null &&
+      lines[j - 1].y - line.y > bodySize * 6.5
+    ) {
+      break;
+    }
+    if (!line.words?.length) break;
+    candidates.push(line);
+  }
+  if (candidates.length < 2) return null;
+
+  // 2. 用「首列与表头左对齐」的数据行修正每列范围，长单元格才不会被切到下一列
+  const groups = headerGroups.map((g) => ({ ...g }));
+  const firstX = groups[0].x0;
+  for (const line of candidates) {
+    const lineMinX = Math.min(...line.words.map((w) => w.bbox?.x0 ?? Infinity));
+    if (!Number.isFinite(lineMinX) || Math.abs(lineMinX - firstX) > bodySize * 1.5) continue;
+    const gs = clusterWordsByGap(line.words, bodySize);
+    if (gs.length !== groups.length) continue;
+    gs.forEach((g, i) => {
+      groups[i].x0 = Math.min(groups[i].x0, g.x0);
+      groups[i].x1 = Math.max(groups[i].x1, g.x1);
+    });
+  }
+  const bounds = columnBounds(groups);
+  const minX = groups[0].x0;
+  const maxX = groups[groups.length - 1].x1;
+
+  // 3. 按修正后的列边界重组行：无首列值的行走入上一行对应单元格
+  const rows = [];
+  let current = null;
+  let dataRows = 0;
+  for (let k = 0; k < candidates.length; k++) {
+    const line = candidates[k];
+    const cells = wordsToCells(line.words, bounds, minX, maxX, bodySize);
+    if (!cells.some((c) => String(c || "").trim())) break;
+
+    if (k === 0 || isOcrTableRowStart(cells, current)) {
+      current = cells.map((c) => String(c || "").trim());
+      rows.push(current);
+      if (k > 0) dataRows++;
+    } else if (current) {
+      for (let i = 0; i < current.length; i++) {
+        current[i] = joinCell(current[i], cells[i]).trim();
+      }
+    }
+  }
+
+  // 只有表头没有数据的行序列不算表格，保留原样交给 linesToBlocks
+  if (dataRows < 1 || rows.length < 2) return null;
+  return { rows, end: start + candidates.length };
+}
+
 /** 散落片段（PDF 文本层）→ blocks */
 export function entriesToBlocks(entries, bodySize) {
   if (!entries.length) return [];
