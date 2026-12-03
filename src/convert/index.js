@@ -11,8 +11,8 @@ export {
   detectFormat, extOf, isSupported, ConvertError, formatLabel, targetExt,
   downloadBlob, textBlob, friendlyError, toUint8Array,
 } from "./converter.js";
-export { pdfToMarkdown, pdfToIR, irToMarkdown } from "./pdf.js";
-export { markdownToDocx, htmlToDocx, irToDocx, docxToMarkdown } from "./word.js";
+export { pdfToMarkdown, pdfToIR, pdfToPageImages, irToMarkdown } from "./pdf.js";
+export { markdownToDocx, htmlToDocx, irToDocx, pageImagesToDocx, docxToMarkdown } from "./word.js";
 export { htmlToMarkdown } from "./html.js";
 export { ocrImage, ocrPdf } from "./ocr.js";
 

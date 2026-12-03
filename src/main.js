@@ -8,7 +8,8 @@ import * as api from "./api.js";
 import {
   fileToMarkdown, markdownToDocx, detectFormat, extOf, canConvert,
   downloadBlob, textBlob, formatLabel, friendlyError, ConvertError,
-  pdfToIR, irToDocx, irToMarkdown, ocrPdf, toUint8Array,
+  pdfToIR, pdfToPageImages, irToDocx, pageImagesToDocx, irToMarkdown,
+  ocrPdf, toUint8Array,
 } from "./convert/index.js";
 
 const WELCOME = `# 欢迎使用 MD 编辑器 👋
@@ -440,6 +441,7 @@ class App {
     });
     toSel.addEventListener("change", () => {
       document.getElementById("convert-result").classList.add("hidden");
+      this._updateConvertOptions();
     });
 
     document.getElementById("convert-open").addEventListener("click", () => this._openConvertResult());
@@ -518,6 +520,11 @@ class App {
       const first = Array.from(toSel.options).find((o) => !o.disabled);
       if (first) toSel.value = first.value;
     }
+    // 版式保真只对 PDF → Word 有意义
+    const fidelityRow = document.getElementById("convert-fidelity-row");
+    if (fidelityRow) {
+      fidelityRow.classList.toggle("hidden", !(from === "pdf" && toSel.value === "word"));
+    }
   }
 
   _setConvertStatus(msg, cls = "") {
@@ -546,29 +553,33 @@ class App {
       return;
     }
 
+    const fidelity = from === "pdf" && to === "word" && !st.useCurrent
+      && document.getElementById("convert-fidelity")?.checked !== false;
     const runBtn = document.getElementById("convert-run");
     runBtn.disabled = true;
     this._setConvertStatus(
-      from === "image" || from === "pdf"
-        ? "正在转换（扫描件会自动走 OCR，首次加载约 24MB 识别资源，之后会缓存）…"
-        : "正在转换，请稍候…"
+      fidelity
+        ? "正在按原 PDF 版式逐页渲染，页面较多时可能需要几分钟…"
+        : from === "image" || from === "pdf"
+          ? "正在转换（扫描件会自动走 OCR，首次加载约 24MB 识别资源，之后会缓存）…"
+          : "正在转换，请稍候…"
     );
 
     try {
       const base = (st.sourceName || "文档").replace(/\.[^.]+$/, "");
       const progress = (p) => this._setConvertStatus(
-        `${from === "image" ? "OCR 识别中" : "解析中"}… ${Math.round(p * 100)}%`
+        `${fidelity ? "渲染中" : from === "image" ? "OCR 识别中" : "解析中"}… ${Math.round(p * 100)}%`
       );
       let md = "";
       let blob = null;
       let name = base + ".md";
       let preview = "";
       let ir = null;
+      // pdfjs 会 detach ArrayBuffer，每次调用都给一份独立副本
+      const pdfBytes = () => new Uint8Array(toUint8Array(st.sourceData));
 
       // 输入预处理：PDF→Word 走 IR 直连以保留表格/列表结构，其余统一先转 Markdown
-      if (from === "pdf" && to === "word" && !st.useCurrent) {
-        // pdfjs 会 detach ArrayBuffer，IR 与 OCR 两条路径各用一份独立副本
-        const pdfBytes = () => new Uint8Array(toUint8Array(st.sourceData));
+      if (!fidelity && from === "pdf" && to === "word" && !st.useCurrent) {
         try {
           ir = await pdfToIR(pdfBytes(), progress);
         } catch (e) {
@@ -576,6 +587,8 @@ class App {
           // 扫描件没有文本层，回退到 OCR 再生成 Word
           md = await ocrPdf(pdfBytes(), progress);
         }
+      } else if (fidelity) {
+        // 版式保真模式不解析文本层：在写 Word 时直接逐页渲染，见下方 to === "word" 分支
       } else if (st.useCurrent) {
         if (this.editor.editingBlock) this.editor.commitBlockEdit();
         md = this.editor.getContent();
@@ -586,9 +599,15 @@ class App {
       }
 
       if (to === "word") {
-        blob = ir ? await irToDocx(ir) : await markdownToDocx(md, await this._collectDocxImages(md, st));
+        if (fidelity) {
+          const pages = await pdfToPageImages(pdfBytes(), progress);
+          blob = await pageImagesToDocx(pages);
+          preview = `（已按原 PDF 版式生成 ${pages.length} 页图片，外观与原件一致；文字不可编辑）`;
+        } else {
+          blob = ir ? await irToDocx(ir) : await markdownToDocx(md, await this._collectDocxImages(md, st));
+        }
         name = base + ".docx";
-        preview = "（Word 二进制文件，已生成，可直接下载）";
+        preview = preview || "（Word 二进制文件，已生成，可直接下载）";
       } else {
         if (ir) md = irToMarkdown(ir);
         if (to === "markdown") {

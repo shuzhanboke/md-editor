@@ -1,5 +1,7 @@
 // 版面重建规则的单元测试（纯 Node，不需要浏览器）
 // 覆盖：中文空白规整、表格识别、中文序号标题、页码剥离、跨页页眉去重、跨页表格合并
+import JSZip from "jszip";
+import { pageImagesToDocx } from "../src/convert/word.js";
 import {
   normalizeText,
   entriesToBlocks,
@@ -202,6 +204,20 @@ const imageMd = irToMarkdown([
 ]);
 if (imageMd.includes("![第1页图片1](data:image/png;base64,AAAA)")) ok("图片块写入 Markdown");
 else bad("图片块写入 Markdown", imageMd.trim());
+
+// 10. 版式保真：每页写入独立图片，除首页外每页带分页符
+const pixel = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=";
+const fidelityBlob = await pageImagesToDocx([
+  { src: pixel, width: 1200, height: 1600 },
+  { src: pixel, width: 1200, height: 1600 },
+]);
+const fidelityZip = await JSZip.loadAsync(await fidelityBlob.arrayBuffer());
+const docXml = await fidelityZip.file("word/document.xml").async("string");
+const mediaCount = Object.keys(fidelityZip.files).filter((n) => n.startsWith("word/media/")).length;
+const drawings = (docXml.match(/<w:drawing>/g) || []).length;
+const breaks = (docXml.match(/w:pageBreakBefore/g) || []).length;
+if (drawings === 2 && breaks === 1 && mediaCount >= 1) ok("版式保真页面写入 Word");
+else bad("版式保真页面写入 Word", `drawings=${drawings} breaks=${breaks} media=${mediaCount}`);
 
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
 process.exit(fail ? 1 : 0);

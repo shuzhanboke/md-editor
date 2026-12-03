@@ -214,3 +214,55 @@ export async function pdfToMarkdown(data, onProgress) {
   const ir = await pdfToIR(data, onProgress);
   return irToMarkdown(ir);
 }
+
+/**
+ * 版式保真渲染：PDF 字节 → 每页图片 data URI。
+ *
+ * 与 pdfToIR 的区别：这里完全不解析文本层，而是用 pdfjs 的渲染器逐页绘制。
+ * 因此排版、字体、颜色、装饰图形、二维码等视觉元素都能 1:1 保留，
+ * 代价是输出为整页图片，文字不可编辑。适用于设计型 PDF / 扫描件 /
+ * 以及任何"看起来必须和原件一致"的场景。
+ */
+export async function pdfToPageImages(data, onProgress) {
+  let pdf;
+  try {
+    pdf = await pdfjsLib.getDocument({
+      data: toUint8Array(data),
+      useSystemFonts: true,
+      isEvalSupported: false,
+      cMapUrl: "/pdfjs/cmaps/",
+      cMapPacked: true,
+    }).promise;
+  } catch (e) {
+    const msg = String(e?.message || e);
+    if (/password|encrypt/i.test(msg)) {
+      throw new ConvertError("该 PDF 已加密或需要密码，暂不支持转换。", "PDF_ENCRYPTED");
+    }
+    throw new ConvertError(`PDF 打开失败：${msg}`, "PDF_OPEN_FAILED");
+  }
+
+  // 大文件适当降低分辨率，避免 154 页文档生成上百 MB 的 Word
+  const scale = pdf.numPages > 40 ? 1.6 : 2;
+  const pages = [];
+  for (let pageNo = 1; pageNo <= pdf.numPages; pageNo++) {
+    const page = await pdf.getPage(pageNo);
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(viewport.width));
+    canvas.height = Math.max(1, Math.round(viewport.height));
+    const ctx = canvas.getContext("2d", { alpha: false });
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: ctx, viewport }).promise;
+    pages.push({
+      src: canvas.toDataURL("image/jpeg", 0.85),
+      width: canvas.width,
+      height: canvas.height,
+      page: pageNo,
+    });
+    page.cleanup?.();
+    canvas.width = canvas.height = 0; // 及时释放内存
+    onProgress?.(pageNo / pdf.numPages);
+  }
+  return pages;
+}

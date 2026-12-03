@@ -44,27 +44,34 @@ function codeParagraphs(text) {
   );
 }
 
-/** data URI → { data, width, height }，供 PDF 内嵌图片直接写入 docx */
-function dataUriToImage(block) {
+/** data URI → 原始字节 */
+function dataUriBytes(block) {
   const m = String(block?.src || "").match(/^data:image\/[^;]+;base64,(.*)$/s);
   if (!m || !m[1]) return null;
   try {
     const bin = atob(m[1]);
     const data = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) data[i] = bin.charCodeAt(i);
-    const scale = Math.min(1, 500 / Math.max(1, block.width || 500));
-    return {
-      data,
-      width: Math.max(1, Math.round((block.width || 500) * scale)),
-      height: Math.max(1, Math.round((block.height || 300) * scale)),
-    };
+    return data;
   } catch {
     return null;
   }
 }
 
-/** 构建 .docx Blob */
-async function pack(children) {
+/** data URI → { data, width, height }，供 PDF 内嵌图片直接写入 docx */
+function dataUriToImage(block) {
+  const data = dataUriBytes(block);
+  if (!data) return null;
+  const scale = Math.min(1, 500 / Math.max(1, block.width || 500));
+  return {
+    data,
+    width: Math.max(1, Math.round((block.width || 500) * scale)),
+    height: Math.max(1, Math.round((block.height || 300) * scale)),
+  };
+}
+
+/** 构建 .docx Blob；sectionProperties 用于版式保真模式的整页设置 */
+async function pack(children, sectionProperties) {
   const doc = new Document({
     creator: "MD 编辑器",
     title: "转换文档",
@@ -82,7 +89,9 @@ async function pack(children) {
       }],
     },
     sections: [{
-      properties: { page: { margin: { top: 1440, right: 1440, bottom: 1440, left: 1440 } } },
+      properties: sectionProperties || {
+        page: { margin: { top: 1440, right: 1440, bottom: 1440, left: 1440 } },
+      },
       children: children.length ? children : [textParagraph("")],
     }],
   });
@@ -269,6 +278,55 @@ export async function irToDocx(blocks) {
     }
   }
   return pack(children);
+}
+
+/**
+ * 版式保真：PDF 每页图片 → .docx Blob。
+ *
+ * 每页图片独占一页并居中缩放，视觉上尽量还原原 PDF。
+ * 注意：输出为图片，文字不可编辑/搜索；这是"格式优先"的取舍。
+ */
+export async function pageImagesToDocx(pages) {
+  if (!Array.isArray(pages) || !pages.length) {
+    throw new ConvertError("没有可写入的页面图片。", "NO_PAGE_IMAGES");
+  }
+
+  // A4 纸张（twips），四周留 0.2 英寸白边；docx 的 transformation 单位为 96 DPI 像素
+  const pageWidth = 11906;
+  const pageHeight = 16838;
+  const margin = 288;
+  const maxWidthPx = ((pageWidth - margin * 2) / 1440) * 96;
+  const maxHeightPx = ((pageHeight - margin * 2) / 1440) * 96;
+
+  const children = [];
+  for (let i = 0; i < pages.length; i++) {
+    const page = pages[i];
+    const data = dataUriBytes(page);
+    if (!data) continue;
+    const scale = Math.min(
+      maxWidthPx / Math.max(1, page.width || maxWidthPx),
+      maxHeightPx / Math.max(1, page.height || maxHeightPx)
+    );
+    children.push(new Paragraph({
+      alignment: AlignmentType.CENTER,
+      pageBreakBefore: i > 0,
+      spacing: { before: 0, after: 0, line: 1 },
+      children: [new ImageRun({
+        data,
+        transformation: {
+          width: Math.max(1, Math.round((page.width || maxWidthPx) * scale)),
+          height: Math.max(1, Math.round((page.height || maxHeightPx) * scale)),
+        },
+      })],
+    }));
+  }
+
+  return pack(children, {
+    page: {
+      size: { width: pageWidth, height: pageHeight },
+      margin: { top: margin, right: margin, bottom: margin, left: margin },
+    },
+  });
 }
 
 /** .docx → Markdown */

@@ -95,6 +95,21 @@
   color: var(--text-secondary);
 }
 
+.convert-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.convert-check input {
+  margin: 2px 0 0;
+  accent-color: var(--accent-color);
+  flex-shrink: 0;
+}
+
 .convert-status {
   margin-top: 12px;
   min-height: 18px;
